@@ -1,0 +1,206 @@
+{
+  "description": "第 2 天模拟订单种子数据（按 100 元人工审核阈值定稿），覆盖：1) 多商品与商品歧义；2) 已有历史退款与额度边界；3) 高金额/敏感原因触发人工审核；4) 跨用户归属校验。",
+  "referenceTime": "2026-12-09T16:00:00+08:00",
+  "rules": {
+    "aftersalesWindowDays": 15,
+    "autoApproveMaxAmountCents": 10000,
+    "autoApproveMaxDaysSinceDelivered": 7,
+    "manualReviewReasonCodes": ["DAMAGED", "QUALITY_ISSUE"],
+    "eligibleOrderStatuses": ["DELIVERED", "COMPLETED"]
+  },
+  "orders": [
+    {
+      "scenario": "MULTI_ITEM_AND_AMBIGUITY",
+      "scenarioNotes": "多商品订单，含两款相似保温杯（白/黑），适合测试商品歧义澄清、部分退 1 件自动通过及并发竞争额度。",
+      "orderId": "ORD-20261201-001",
+      "userId": "U-1001",
+      "status": "DELIVERED",
+      "deliveredAt": "2026-12-06T14:00:00+08:00",
+      "paidAmountCents": 21500,
+      "refundedAmountCents": 0,
+      "reservedAmountCents": 0,
+      "availableAmountCents": 21500,
+      "items": [
+        {
+          "orderItemId": "ITEM-001-A",
+          "skuId": "SKU-CUP-01",
+          "productName": "保温杯（白色 500ml）",
+          "unitPriceCents": 6000,
+          "quantity": 2,
+          "refundedQuantity": 0,
+          "reservedQuantity": 0,
+          "availableQuantity": 2,
+          "paidAmountCents": 12000,
+          "refundedAmountCents": 0,
+          "reservedAmountCents": 0,
+          "availableAmountCents": 12000
+        },
+        {
+          "orderItemId": "ITEM-001-B",
+          "skuId": "SKU-CUP-02",
+          "productName": "保温杯（黑色 500ml）",
+          "unitPriceCents": 6500,
+          "quantity": 1,
+          "refundedQuantity": 0,
+          "reservedQuantity": 0,
+          "availableQuantity": 1,
+          "paidAmountCents": 6500,
+          "refundedAmountCents": 0,
+          "reservedAmountCents": 0,
+          "availableAmountCents": 6500
+        },
+        {
+          "orderItemId": "ITEM-001-C",
+          "skuId": "SKU-BRUSH-01",
+          "productName": "杯刷",
+          "unitPriceCents": 1500,
+          "quantity": 2,
+          "refundedQuantity": 0,
+          "reservedQuantity": 0,
+          "availableQuantity": 2,
+          "paidAmountCents": 3000,
+          "refundedAmountCents": 0,
+          "reservedAmountCents": 0,
+          "availableAmountCents": 3000
+        }
+      ],
+      "historicalTickets": []
+    },
+    {
+      "scenario": "EXISTING_REFUNDS_AND_QUOTA_BOUNDARY",
+      "scenarioNotes": "已有退款订单：纯棉 T 恤原买 2 件已退 1 件（仅剩 1 件/8000 分），运动袜原买 1 件已全退（剩 0 件/0 分），适合测试历史退款查询与额度不足拒绝。",
+      "orderId": "ORD-20261202-002",
+      "userId": "U-1001",
+      "status": "DELIVERED",
+      "deliveredAt": "2026-12-04T11:00:00+08:00",
+      "paidAmountCents": 19000,
+      "refundedAmountCents": 11000,
+      "reservedAmountCents": 0,
+      "availableAmountCents": 8000,
+      "items": [
+        {
+          "orderItemId": "ITEM-002-A",
+          "skuId": "SKU-TEE-01",
+          "productName": "纯棉 T 恤（L 码）",
+          "unitPriceCents": 8000,
+          "quantity": 2,
+          "refundedQuantity": 1,
+          "reservedQuantity": 0,
+          "availableQuantity": 1,
+          "paidAmountCents": 16000,
+          "refundedAmountCents": 8000,
+          "reservedAmountCents": 0,
+          "availableAmountCents": 8000
+        },
+        {
+          "orderItemId": "ITEM-002-B",
+          "skuId": "SKU-SOCK-01",
+          "productName": "运动袜（3 双装）",
+          "unitPriceCents": 3000,
+          "quantity": 1,
+          "refundedQuantity": 1,
+          "reservedQuantity": 0,
+          "availableQuantity": 0,
+          "paidAmountCents": 3000,
+          "refundedAmountCents": 3000,
+          "reservedAmountCents": 0,
+          "availableAmountCents": 0
+        }
+      ],
+      "historicalTickets": [
+        {
+          "ticketId": "TKT-20261205-0001",
+          "requestId": "req-hist-0001",
+          "orderItemId": "ITEM-002-A",
+          "quantity": 1,
+          "refundAmountCents": 8000,
+          "reasonCode": "DISLIKED",
+          "status": "REFUNDED",
+          "createdAt": "2026-12-05T10:30:00+08:00"
+        },
+        {
+          "ticketId": "TKT-20261206-0002",
+          "requestId": "req-hist-0002",
+          "orderItemId": "ITEM-002-B",
+          "quantity": 1,
+          "refundAmountCents": 3000,
+          "reasonCode": "WRONG_ITEM",
+          "status": "REFUNDED",
+          "createdAt": "2026-12-06T15:20:00+08:00"
+        }
+      ]
+    },
+    {
+      "scenario": "MANUAL_REVIEW_REQUIRED",
+      "scenarioNotes": "需要人工审核订单：无线降噪耳机单价 18000 分（> 10000 分上限）必然触发人工审核；耳机保护套若以 DAMAGED 申请也会触发人工审核。",
+      "orderId": "ORD-20261203-003",
+      "userId": "U-1001",
+      "status": "DELIVERED",
+      "deliveredAt": "2026-12-07T09:30:00+08:00",
+      "paidAmountCents": 22000,
+      "refundedAmountCents": 0,
+      "reservedAmountCents": 0,
+      "availableAmountCents": 22000,
+      "items": [
+        {
+          "orderItemId": "ITEM-003-A",
+          "skuId": "SKU-HEADSET-01",
+          "productName": "无线降噪耳机（星耀黑）",
+          "unitPriceCents": 18000,
+          "quantity": 1,
+          "refundedQuantity": 0,
+          "reservedQuantity": 0,
+          "availableQuantity": 1,
+          "paidAmountCents": 18000,
+          "refundedAmountCents": 0,
+          "reservedAmountCents": 0,
+          "availableAmountCents": 18000
+        },
+        {
+          "orderItemId": "ITEM-003-B",
+          "skuId": "SKU-CASE-01",
+          "productName": "耳机硅胶保护套",
+          "unitPriceCents": 4000,
+          "quantity": 1,
+          "refundedQuantity": 0,
+          "reservedQuantity": 0,
+          "availableQuantity": 1,
+          "paidAmountCents": 4000,
+          "refundedAmountCents": 0,
+          "reservedAmountCents": 0,
+          "availableAmountCents": 4000
+        }
+      ],
+      "historicalTickets": []
+    },
+    {
+      "scenario": "OWNERSHIP_CHECK_OTHER_USER",
+      "scenarioNotes": "归属校验辅助订单：属于 U-2002，用于验证 U-1001 查询或申请退款时返回 403 ORDER_OWNERSHIP_MISMATCH。",
+      "orderId": "ORD-20261204-004",
+      "userId": "U-2002",
+      "status": "DELIVERED",
+      "deliveredAt": "2026-12-08T16:00:00+08:00",
+      "paidAmountCents": 12900,
+      "refundedAmountCents": 0,
+      "reservedAmountCents": 0,
+      "availableAmountCents": 12900,
+      "items": [
+        {
+          "orderItemId": "ITEM-004-A",
+          "skuId": "SKU-MOUSE-01",
+          "productName": "无线静音鼠标",
+          "unitPriceCents": 12900,
+          "quantity": 1,
+          "refundedQuantity": 0,
+          "reservedQuantity": 0,
+          "availableQuantity": 1,
+          "paidAmountCents": 12900,
+          "refundedAmountCents": 0,
+          "reservedAmountCents": 0,
+          "availableAmountCents": 12900
+        }
+      ],
+      "historicalTickets": []
+    }
+  ]
+}

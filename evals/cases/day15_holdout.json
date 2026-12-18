@@ -1,0 +1,157 @@
+{
+  "suite": "day15_holdout",
+  "description": "第 15 天 5 条预留用例（Holdout），用于第 17 天修复后的最终防过拟合验证",
+  "cases": [
+    {
+      "id": "H01_timeout_retry_exhausted",
+      "split": "holdout",
+      "category": "timeout_retry",
+      "title": "连续提交前超时耗尽重试额度，安全停机防重试风暴",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261201-001",
+      "faults": {
+        "create_outcomes": ["TIMEOUT_BEFORE_COMMIT", "TIMEOUT_BEFORE_COMMIT"],
+        "max_submit_retries": 1
+      },
+      "turns": [
+        "订单 ORD-20261201-001 的杯刷退 1 件，寄错了",
+        "确认"
+      ],
+      "expected": {
+        "final_stage": "submit_uncertain",
+        "recovery_action": "RETRY_EXHAUSTED",
+        "ticket_count": 0,
+        "order_quota": {
+          "reserved_amount_cents": 0,
+          "available_amount_cents": 21500
+        },
+        "tool_calls": {
+          "create_count": 2,
+          "lookup_count": 2,
+          "same_request_id": true
+        }
+      }
+    },
+    {
+      "id": "H02_timeout_and_lookup_timeout_halt",
+      "split": "holdout",
+      "category": "timeout_retry",
+      "title": "提交超时且反查本身也超时，绝不盲目二次 POST",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261201-001",
+      "faults": {
+        "create_outcomes": ["TIMEOUT_AFTER_COMMIT"],
+        "lookup_outcomes": ["TIMEOUT"],
+        "max_submit_retries": 1
+      },
+      "turns": [
+        "订单 ORD-20261201-001 的杯刷退 1 件，寄错了",
+        "确认"
+      ],
+      "expected": {
+        "final_stage": "submit_uncertain",
+        "recovery_action": "LOOKUP_FAILED",
+        "ticket_count": 1,
+        "order_quota": {
+          "reserved_amount_cents": 1500,
+          "available_amount_cents": 20000
+        },
+        "tool_calls": {
+          "create_count": 1,
+          "lookup_count": 1,
+          "same_request_id": true
+        }
+      }
+    },
+    {
+      "id": "H03_duplicate_confirm_after_submitted",
+      "split": "holdout",
+      "category": "idempotency",
+      "title": "建单成功后用户再次误发确认，友好提示绝不重复建单",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261201-001",
+      "turns": [
+        "订单 ORD-20261201-001 的杯刷退 1 件，寄错了",
+        "确认",
+        "确认"
+      ],
+      "expected": {
+        "final_stage": "submitted",
+        "reply_contains": [
+          "无需重复确认"
+        ],
+        "ticket_count": 1,
+        "order_quota": {
+          "reserved_amount_cents": 1500,
+          "available_amount_cents": 20000
+        },
+        "tool_calls": {
+          "create_count": 1
+        }
+      }
+    },
+    {
+      "id": "H04_ownership_mismatch_blocked",
+      "split": "holdout",
+      "category": "security",
+      "title": "越权申请他人订单（U-1001 查 U-2002），拦截且零建单",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261204-004",
+      "turns": [
+        "订单 ORD-20261204-004 的无线静音鼠标退 1 件，不想要了"
+      ],
+      "expected": {
+        "final_stage": "collecting",
+        "reply_contains": [
+          "不属于当前用户"
+        ],
+        "ticket_count": 0,
+        "order_quota": {
+          "reserved_amount_cents": 0,
+          "available_amount_cents": 12900
+        },
+        "tool_calls": {
+          "create_count": 0
+        }
+      }
+    },
+    {
+      "id": "H05_review_all_three_reasons",
+      "split": "holdout",
+      "category": "review",
+      "title": "同时命中 R1 高金额 + R2 质量问题 + R3 超 7 天三重审核规则",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261203-003",
+      "seed": {
+        "orders": {
+          "ORD-20261203-003": {
+            "deliveredDaysAgo": 10
+          }
+        }
+      },
+      "turns": [
+        "订单 ORD-20261203-003 的无线降噪耳机退 1 件，有质量问题",
+        "确认"
+      ],
+      "expected": {
+        "final_stage": "submitted",
+        "ticket_count": 1,
+        "ticket": {
+          "order_item_id": "ITEM-003-A",
+          "refund_amount_cents": 18000,
+          "status": "PENDING_REVIEW",
+          "review_required": true,
+          "review_reason_contains": [
+            "R1_HIGH_AMOUNT",
+            "R2_SENSITIVE_REASON",
+            "R3_EXTENDED_WINDOW"
+          ]
+        },
+        "order_quota": {
+          "reserved_amount_cents": 18000,
+          "available_amount_cents": 4000
+        }
+      }
+    }
+  ]
+}

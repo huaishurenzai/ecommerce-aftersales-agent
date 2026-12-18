@@ -1,0 +1,89 @@
+services:
+  mysql:
+    image: mysql:8.0.33
+    container_name: aftersales-mysql
+    restart: unless-stopped
+    ports:
+      - "${MYSQL_HOST_PORT:-3307}:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先在 .env 中设置 MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${AFTERSALES_DB_NAME:-aftersales}
+      MYSQL_USER: ${AFTERSALES_DB_USER:-aftersales}
+      MYSQL_PASSWORD: ${AFTERSALES_DB_PASSWORD:?请先在 .env 中设置 AFTERSALES_DB_PASSWORD}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+08:00
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./scripts/init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  aftersales-service:
+    build:
+      context: ./aftersales-service
+      dockerfile: Dockerfile
+    container_name: aftersales-java
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "${AFTERSALES_PORT:-8081}:8081"
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      AFTERSALES_PORT: 8081
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
+      AFTERSALES_DB_URL: jdbc:mysql://mysql:3306/${AFTERSALES_DB_NAME:-aftersales}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+      AFTERSALES_DB_USER: ${AFTERSALES_DB_USER:-aftersales}
+      AFTERSALES_DB_PASSWORD: ${AFTERSALES_DB_PASSWORD}
+      AFTERSALES_DEMO_POST_COMMIT_DELAY_MS: ${AFTERSALES_DEMO_POST_COMMIT_DELAY_MS:-0}
+      TZ: Asia/Shanghai
+
+  agent-service:
+    build:
+      context: ./agent-service-toolkit
+      dockerfile: docker/Dockerfile.service
+    container_name: aftersales-agent
+    restart: unless-stopped
+    depends_on:
+      - aftersales-service
+    ports:
+      - "${AGENT_PORT:-8080}:8080"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      AFTERSALES_JAVA_BASE_URL: http://aftersales-service:8081
+      AFTERSALES_HTTP_TIMEOUT_SECONDS: ${AFTERSALES_HTTP_TIMEOUT_SECONDS:-5.0}
+      SQLITE_DB_PATH: /data/agent.sqlite
+      COMPATIBLE_MODEL: ${COMPATIBLE_MODEL:-qwen2.5-0.5b-instruct}
+      COMPATIBLE_API_KEY: ${COMPATIBLE_API_KEY:-local}
+      COMPATIBLE_BASE_URL: ${COMPATIBLE_BASE_URL:-http://host.docker.internal:8090/v1}
+      TZ: Asia/Shanghai
+    volumes:
+      - agent_data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  streamlit-app:
+    build:
+      context: ./agent-service-toolkit
+      dockerfile: docker/Dockerfile.app
+    container_name: aftersales-ui
+    restart: unless-stopped
+    depends_on:
+      - agent-service
+    ports:
+      - "${STREAMLIT_PORT:-8501}:8501"
+    environment:
+      AGENT_URL: http://agent-service:8080
+      TZ: Asia/Shanghai
+
+volumes:
+  mysql_data:
+  agent_data:

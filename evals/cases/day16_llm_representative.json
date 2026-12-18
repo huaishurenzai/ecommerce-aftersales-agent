@@ -1,0 +1,137 @@
+{
+  "suite": "day16_llm_representative",
+  "description": "第 16 天真实模型代表案例（包含口语化表达，专门触发并检验 _llm_extract_slots 与工具调用链路）",
+  "cases": [
+    {
+      "id": "L01_colloquial_vague_start",
+      "split": "llm_rep",
+      "category": "ambiguity",
+      "title": "模糊开场触发查单与多轮澄清（那单不太满意 → 第1单 → 白色保温杯 → 1件 → 确认）",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261201-001",
+      "turns": [
+        "那单不太满意，想申请售后",
+        "1",
+        "白色",
+        "1件",
+        "确认"
+      ],
+      "expected": {
+        "final_stage": "submitted",
+        "ticket_count": 1,
+        "ticket": {
+          "order_item_id": "ITEM-001-A",
+          "quantity": 1,
+          "refund_amount_cents": 6000,
+          "status": "APPROVED"
+        },
+        "order_quota": {
+          "reserved_amount_cents": 6000,
+          "available_amount_cents": 15500
+        }
+      }
+    },
+    {
+      "id": "L02_colloquial_reason_cracked",
+      "split": "llm_rep",
+      "category": "review",
+      "title": "口语化破损原因（外壳摔裂了）触发人工审核",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261201-001",
+      "turns": [
+        "订单 ORD-20261201-001 的杯刷退 1 件",
+        "外壳摔裂了，根本用不了",
+        "确认"
+      ],
+      "expected": {
+        "final_stage": "submitted",
+        "ticket_count": 1,
+        "ticket": {
+          "order_item_id": "ITEM-001-C",
+          "quantity": 1,
+          "refund_amount_cents": 1500,
+          "status": "PENDING_REVIEW",
+          "review_required": true,
+          "review_reason_contains": "R2_SENSITIVE_REASON"
+        }
+      }
+    },
+    {
+      "id": "L03_colloquial_confirm_phrase",
+      "split": "llm_rep",
+      "category": "normal",
+      "title": "确认阶段使用口语化同意（行，麻烦帮我办了吧）",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261201-001",
+      "turns": [
+        "订单 ORD-20261201-001 的杯刷退 1 件，寄错了",
+        "行，麻烦帮我办了吧"
+      ],
+      "expected": {
+        "final_stage": "submitted",
+        "ticket_count": 1,
+        "ticket": {
+          "order_item_id": "ITEM-001-C",
+          "quantity": 1,
+          "refund_amount_cents": 1500,
+          "status": "APPROVED"
+        }
+      }
+    },
+    {
+      "id": "L04_colloquial_single_turn_mixed",
+      "split": "llm_rep",
+      "category": "review",
+      "title": "单轮同时含订单/商品/数量与口语原因（外壳有裂纹）",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261201-001",
+      "turns": [
+        "订单 ORD-20261201-001 的杯刷退 1 件，外壳有裂纹",
+        "确认"
+      ],
+      "expected": {
+        "final_stage": "submitted",
+        "ticket_count": 1,
+        "ticket": {
+          "order_item_id": "ITEM-001-C",
+          "quantity": 1,
+          "refund_amount_cents": 1500,
+          "status": "PENDING_REVIEW",
+          "review_required": true,
+          "review_reason_contains": "R2_SENSITIVE_REASON"
+        }
+      }
+    },
+    {
+      "id": "L05_colloquial_timeout_recovery",
+      "split": "llm_rep",
+      "category": "timeout_retry",
+      "title": "口语化表达叠加提交后超时恢复",
+      "user_id": "U-1001",
+      "target_order_id": "ORD-20261201-001",
+      "faults": {
+        "create_outcomes": ["TIMEOUT_AFTER_COMMIT"],
+        "max_submit_retries": 1
+      },
+      "turns": [
+        "订单 ORD-20261201-001 的杯刷退 1 件，寄错了",
+        "行，就这么退吧"
+      ],
+      "expected": {
+        "final_stage": "submitted",
+        "recovery_action": "RECOVERED_BY_LOOKUP",
+        "ticket_count": 1,
+        "ticket": {
+          "order_item_id": "ITEM-001-C",
+          "refund_amount_cents": 1500,
+          "status": "APPROVED"
+        },
+        "tool_calls": {
+          "create_count": 1,
+          "lookup_count": 1,
+          "same_request_id": true
+        }
+      }
+    }
+  ]
+}
