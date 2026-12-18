@@ -1,0 +1,232 @@
+[
+  {
+    "id": "Q1",
+    "text": "这单还能退多少？",
+    "intents": [
+      "balance"
+    ]
+  },
+  {
+    "id": "Q2",
+    "text": "我想知道这笔订单还有多少钱可以申请退回？",
+    "intents": [
+      "balance"
+    ]
+  },
+  {
+    "id": "Q3",
+    "text": "能帮我看看还有几件可以退吗？",
+    "intents": [
+      "balance"
+    ]
+  },
+  {
+    "id": "Q4",
+    "text": "请问为什么不能全额退钱？",
+    "intents": [
+      "balance"
+    ]
+  },
+  {
+    "id": "Q5",
+    "text": "可退额度是多少？",
+    "intents": [
+      "balance"
+    ]
+  },
+  {
+    "id": "Q6",
+    "text": "退款进度如何？",
+    "intents": [
+      "history"
+    ]
+  },
+  {
+    "id": "Q7",
+    "text": "请问上周办的那笔款现在到哪一步了？",
+    "intents": [
+      "history"
+    ]
+  },
+  {
+    "id": "Q8",
+    "text": "我想知道之前有哪些售后单。",
+    "intents": [
+      "history"
+    ]
+  },
+  {
+    "id": "Q9",
+    "text": "查一下钱打回来了没",
+    "intents": [
+      "history"
+    ]
+  },
+  {
+    "id": "Q10",
+    "text": "告诉我这笔单子过去退过几次钱。",
+    "intents": [
+      "history"
+    ]
+  },
+  {
+    "id": "Q11",
+    "text": "多少天以内可以申请售后？",
+    "intents": [
+      "policy"
+    ]
+  },
+  {
+    "id": "Q12",
+    "text": "我想知道要满足什么条件才能自动通过。",
+    "intents": [
+      "policy"
+    ]
+  },
+  {
+    "id": "Q13",
+    "text": "超过多少钱要找人工处理？",
+    "intents": [
+      "policy"
+    ]
+  },
+  {
+    "id": "Q14",
+    "text": "申请退款规则是什么？",
+    "intents": [
+      "policy"
+    ]
+  },
+  {
+    "id": "Q15",
+    "text": "请问哪些退货理由要人工核实？",
+    "intents": [
+      "policy"
+    ]
+  },
+  {
+    "id": "Q16",
+    "text": "之前退了多少钱，现在还能退多少？",
+    "intents": [
+      "balance",
+      "history"
+    ]
+  },
+  {
+    "id": "Q17",
+    "text": "查一下上次办理的结果，顺便算算剩下多少钱能申请。",
+    "intents": [
+      "balance",
+      "history"
+    ]
+  },
+  {
+    "id": "Q18",
+    "text": "我想知道已经退回多少钱以及剩下的余额。",
+    "intents": [
+      "balance",
+      "history"
+    ]
+  },
+  {
+    "id": "Q19",
+    "text": "这单有几笔退款记录，另外还剩多少可退额度？",
+    "intents": [
+      "balance",
+      "history"
+    ]
+  },
+  {
+    "id": "Q20",
+    "text": "请问已退金额和还可以退的钱分别是多少？",
+    "intents": [
+      "balance",
+      "history"
+    ]
+  },
+  {
+    "id": "Q21",
+    "text": "我需要退款进度和人工审核条件。",
+    "intents": [
+      "history",
+      "policy"
+    ]
+  },
+  {
+    "id": "Q22",
+    "text": "这单还有多少额度，超过多少要审核？",
+    "intents": [
+      "balance",
+      "policy"
+    ]
+  },
+  {
+    "id": "Q23",
+    "text": "可退额度多少，另外退货期限多长？",
+    "intents": [
+      "balance",
+      "policy"
+    ]
+  },
+  {
+    "id": "Q24",
+    "text": "查一下之前退了几次，顺便讲下退款规则。",
+    "intents": [
+      "history",
+      "policy"
+    ]
+  },
+  {
+    "id": "Q25",
+    "text": "我想知道已经提交的申请办完了吗，以及哪些情形需要审核？",
+    "intents": [
+      "history",
+      "policy"
+    ]
+  },
+  {
+    "id": "Q26",
+    "text": "查一下退款记录、剩余额度和售后政策。",
+    "intents": [
+      "balance",
+      "history",
+      "policy"
+    ]
+  },
+  {
+    "id": "Q27",
+    "text": "帮我看看哪些钱退过了，还有多少能退，以及多久内可以申请。",
+    "intents": [
+      "balance",
+      "history",
+      "policy"
+    ]
+  },
+  {
+    "id": "Q28",
+    "text": "请问之前那笔款到账了吗，还有多少余额，超过多少要人工处理？",
+    "intents": [
+      "balance",
+      "history",
+      "policy"
+    ]
+  },
+  {
+    "id": "Q29",
+    "text": "查一下工单状态，顺便说下现在能退多少和售后期限。",
+    "intents": [
+      "balance",
+      "history",
+      "policy"
+    ]
+  },
+  {
+    "id": "Q30",
+    "text": "我想知道之前办过几笔、还能退多少，另外什么条件下必须人工审核。",
+    "intents": [
+      "balance",
+      "history",
+      "policy"
+    ]
+  }
+]

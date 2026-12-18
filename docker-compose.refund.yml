@@ -1,0 +1,18 @@
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - refund_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+  aftersales-service:
+    environment:
+      REFUND_ASYNC_ENABLED: "true"
+      REFUND_ASYNC_REDIS_URI: redis://redis:6379
+      REFUND_ASYNC_WORKERS: "4"
+volumes:
+  refund_redis:

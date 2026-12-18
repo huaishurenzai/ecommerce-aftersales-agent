@@ -58,3 +58,11 @@ CREATE TABLE IF NOT EXISTS aftersales_tickets (
     INDEX idx_tickets_order_id (order_id),
     INDEX idx_tickets_user_id (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS refund_outbox (
+    ticket_id VARCHAR(64) PRIMARY KEY,
+    state VARCHAR(16) NOT NULL DEFAULT 'READY',
+    failures INT NOT NULL DEFAULT 0,
+    next_send_ms BIGINT NOT NULL DEFAULT 0,
+    INDEX idx_refund_due (state, next_send_ms)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

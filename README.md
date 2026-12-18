@@ -152,6 +152,11 @@ Set-Location aftersales-service; .\mvnw.cmd test
 
 ## 项目文档索引
 
+- [GLM-4-Flash 实测、复合咨询与退款金额核验](docs/glm-agent-review.md)
+- [长对话管理、退款原因澄清与配对评测](docs/agent-p0.md)
+- [售后 Agent 自然语言评测、申请修改与历史会话恢复](docs/agent-language-context.md)
+- [Redis Streams 异步模拟退款、并发测试与故障恢复](docs/refund-streams.md)（默认关闭，开启后新审核通过的工单会自动执行模拟退款）
+
 - 20 天逐日计划与验收标准：[docs/20-day-plan.md](docs/20-day-plan.md)
 - 第 13 天超时恢复与并发实测报告：[docs/day13-concurrency-and-timeout-report.md](docs/day13-concurrency-and-timeout-report.md)
 - 第 16 天真实模型评测与修复复盘：[docs/day16-llm-eval-and-fix-report.md](docs/day16-llm-eval-and-fix-report.md)

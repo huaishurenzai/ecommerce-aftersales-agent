@@ -330,6 +330,12 @@ async def fetch_order_refund_history(
     outcome = classify_tool_outcome(res)
     if outcome == "OK" and isinstance(res.get("data"), dict):
         tickets = res["data"].get("tickets")
+        if (res["data"].get("orderId") != order_id or not isinstance(tickets, list)
+                or not all(isinstance(t, dict) and t.get("ticketId")
+                           and type(t.get("refundAmountCents")) is int and t.get("status")
+                           and (t.get("productName") or t.get("orderItemId")) for t in tickets)):
+            return {"ok": False, "outcome": "INVALID_RESPONSE", "tickets": [],
+                    "traceId": eff_trace_id, "message": "退款记录与查询订单不匹配或格式不完整。"}
         return {
             "ok": True,
             "outcome": outcome,

@@ -17,10 +17,12 @@ import re
 from typing import Any, Literal
 from uuid import uuid4
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, MessagesState, StateGraph
 
+from agents.aftersales_agent.context import MAX_TURN_BYTES, model_messages, recap, remember_turn
+from agents.aftersales_agent.inquiry import ORDER_ID, execute_inquiry, make_plan
 from agents.aftersales_agent.mcp_client import (
     ensure_trace_id,
     fetch_order_detail,
@@ -30,6 +32,7 @@ from agents.aftersales_agent.mcp_client import (
     query_ticket_by_request_id,
     submit_aftersales_ticket,
 )
+from agents.aftersales_agent.reasons import accept_candidate, reason_signals
 from core import get_model, settings
 
 logger = logging.getLogger(__name__)
@@ -58,7 +61,7 @@ REVIEW_REASON_LABELS: dict[str, str] = {
     "R3_EXTENDED_WINDOW": "超出 7 天无理由期（处于 8~15 天售后窗内）",
 }
 
-_ORDER_ID_PATTERN = re.compile(r"\bORD-\d{8}-\d{3}\b", re.IGNORECASE)
+_ORDER_ID_PATTERN = ORDER_ID
 _UUID_PATTERN = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
@@ -78,7 +81,7 @@ def _resolve_user_id(state: AftersalesState, config: RunnableConfig) -> str:
     遇到这类随机 UUID 时映射为默认演示账号 U-1001，
     同时保留显式业务账号（如 U-1001 / U-2002）的严格归属校验。
     """
-    raw = state.get("user_id") or (config.get("configurable") or {}).get("user_id")
+    raw = (config.get("configurable") or {}).get("user_id") or state.get("user_id")
     if not raw or _UUID_PATTERN.fullmatch(str(raw).strip()):
         return DEFAULT_USER_ID
     return str(raw).strip()
@@ -116,6 +119,15 @@ class AftersalesState(MessagesState, total=False):
     last_tool_outcome: str | None
     stage: str
     error_message: str | None
+    context_reply: bool
+    paused: bool
+    pending_inquiry: list[str]
+    inquiry_order: str | None
+    inquiry_plan: dict[str, Any] | None
+    last_inquiry: dict[str, Any] | None
+    reason_candidate: str | None
+    needs_reason_choice: bool
+    conversation_memory: dict[str, Any]
 
 
 # ============================================================================
@@ -134,7 +146,7 @@ def _parse_confirmation_intent(text: str) -> bool | None:
         return False
     if re.fullmatch(r"(确认|确定|是的|好的|好|可以|没问题|提交|确认提交|OK|ok|yes|y)[。！!~～]?", normalized):
         return True
-    if any(k in normalized for k in ("确认提交", "确认申请", "我确认", "确定退")):
+    if re.fullmatch(r"(确认申请|我确认|确定退|行，麻烦帮我办了吧|帮我提交吧|(?:行，)?就这么退吧)[。！!~～]?", normalized):
         return True
     return None
 
@@ -142,7 +154,7 @@ def _parse_confirmation_intent(text: str) -> bool | None:
 def _parse_quantity(text: str) -> int | None:
     # 排除“第1个/第2单/选1”这类选候选项的表达，避免误识别成数量
     cleaned = re.sub(r"(第\s*[1-9一二两三四五]\s*[个项件款单笔]?|选\s*[1-9])", "", text)
-    m = re.search(r"([1-9]\d*)\s*(件|个|双|套|只)", cleaned)
+    m = re.search(r"(?<!\d)([1-9]\d*)\s*(件|个|双|套|只)", cleaned)
     if m:
         return int(m.group(1))
     m_cn = re.search(r"([一两二三四五])\s*(件|个|双|套|只)", cleaned)
@@ -155,20 +167,6 @@ def _parse_quantity(text: str) -> int | None:
     if m_refund_cn:
         return _CHINESE_NUM_MAP[m_refund_cn.group(1)]
     return None
-
-
-def _parse_reason(text: str) -> tuple[str | None, str | None]:
-    rules: list[tuple[str, tuple[str, ...]]] = [
-        ("WRONG_ITEM", ("寄错", "发错", "错发", "颜色不对", "型号不对", "发成")),
-        ("MISSING_ITEM", ("少发", "漏发", "少件", "缺件", "没收到")),
-        ("DAMAGED", ("破损", "碎了", "摔坏", "压扁", "坏了", "刮花", "漏水")),
-        ("QUALITY_ISSUE", ("质量", "过期", "异味", "开胶", "起球", "不能用", "没声音", "连不上")),
-        ("DISLIKED", ("不想要", "拍错", "买错了", "买多了", "不喜欢", "多余")),
-    ]
-    for code, keywords in rules:
-        if any(kw in text for kw in keywords):
-            return code, text.strip()
-    return None, None
 
 
 def _parse_choice_index(text: str, max_count: int) -> int | None:
@@ -323,6 +321,33 @@ def _format_refund_history_lines(
     return lines
 
 
+async def _classify_reason(text: str, config: RunnableConfig) -> str | None:
+    """订单信息已明确时，仅向模型询问原因类别。"""
+    opts = config.get("configurable") or {}
+    if opts.get("disable_llm_extraction"):
+        return None
+    labels = {"错发": "WRONG_ITEM", "缺件": "MISSING_ITEM", "意愿": "DISLIKED",
+              "破损": "DAMAGED", "质量": "QUALITY_ISSUE"}
+    prompt = (
+        "阅读买家的描述，判断退货原因。只输出一个类别名。"
+        "收到的货与下单内容不同选错发，数量不足选缺件，个人原因选意愿，"
+        "物品有物理损伤选破损，功能或品质问题选质量。信息不足选未知。"
+        "示例：包装内少一个配件→缺件；商品外壳被压碎→破损；"
+        "买多了→意愿；买蓝色收到红色→错发；无法正常工作→质量。"
+    )
+    try:
+        model = get_model(opts.get("model", settings.DEFAULT_MODEL)).with_config(tags=["skip_stream"])
+        result = await model.ainvoke(model_messages(prompt, text),
+                                     config=config, temperature=0, max_tokens=8)
+        answer = str(result.content).strip()
+        return labels.get(answer.strip("。！"))
+    except Exception as exc:
+        if opts.get("evaluation_mode"):
+            raise
+        logger.debug("Reason classification unavailable: %s", exc)
+    return None
+
+
 async def _llm_extract_slots(
     user_text: str,
     state: AftersalesState,
@@ -341,20 +366,19 @@ async def _llm_extract_slots(
         "你是电商售后信息提取助手。请从用户最新一句话中提取本次新增或修改的售后字段，"
         "严格输出一个 JSON 对象，不要输出多余文字。未提及的字段填 null。\n"
         "字段定义：\n"
-        '- order_id: 订单号字符串，如 "ORD-20261201-001"\n'
+        '- order_id: 订单号字符串，格式为 ORD 加连字符、8 位数字、连字符和 3 位数字\n'
         '- product_query: 用户提到的商品名称或颜色/规格关键词，如 "保温杯"、"白色保温杯"\n'
         "- quantity: 退款件数整数，如 1\n"
         '- reason_code: 必须是 "WRONG_ITEM"|"MISSING_ITEM"|"DISLIKED"|"DAMAGED"|"QUALITY_ISSUE"|null\n'
         "- confirmed: 仅当当前处于 confirming 阶段且用户明确确认填 true、明确取消填 false，否则 null\n"
-        f"当前阶段: {state.get('stage', 'collecting')}\n"
-        f"已知订单: {state.get('order_id')}\n"
-        f"已知商品: {state.get('product_name')}\n"
     )
     try:
         model_name = configurable.get("model", settings.DEFAULT_MODEL)
         model = get_model(model_name).with_config(tags=["skip_stream"])
+        if configurable.get("evaluation_mode"):
+            model = model.bind(temperature=0)
         resp = await model.ainvoke(
-            [SystemMessage(content=prompt), HumanMessage(content=user_text)],
+            model_messages(prompt, user_text, state),
             config=config,
         )
         raw = resp.content if isinstance(resp.content, str) else str(resp.content)
@@ -364,6 +388,8 @@ async def _llm_extract_slots(
         parsed = json.loads(m.group(0))
         return parsed if isinstance(parsed, dict) else {}
     except Exception as exc:  # noqa: BLE001
+        if configurable.get("evaluation_mode"):
+            raise
         logger.debug("LLM slot extraction skipped/failed, using rule fallback: %s", exc)
         return {}
 
@@ -385,13 +411,91 @@ def _is_grounded_in_text(value: str, user_text: str) -> bool:
     return bool(v_norm) and v_norm in t_norm
 
 
-def _contains_any_number(user_text: str) -> bool:
-    return bool(re.search(r"[0-9一二两三四五六七八九十]", user_text))
+def _clear_application() -> dict[str, Any]:
+    fields = (
+        "order_id", "order_status", "order_delivered_at", "order_available_amount_cents",
+        "order_item_id", "product_name", "product_query", "unit_price_cents", "quantity",
+        "reason_code", "reason_detail", "ineligible_reason", "user_confirmed", "request_id",
+        "submitted_ticket", "recovery_action", "last_tool_outcome", "error_message",
+    )
+    return {**dict.fromkeys(fields), "stage": "collecting", "retry_count": 0, "paused": False,
+            "candidate_orders": [], "candidate_items": [], "refund_history": [],
+            "conversation_memory": {}, "pending_inquiry": [], "inquiry_order": None,
+            "reason_candidate": None, "needs_reason_choice": False}
 
 
-# ============================================================================
-# 积木 2：Nodes（5 个各司其职的节点函数）
-# ============================================================================
+def _reason_menu() -> str:
+    choices = "、".join(f"{n} {label}" for n, label in enumerate(REASON_LABELS.values(), 1))
+    return f"退款原因会影响审核方式。请选择实际原因并回复编号：{choices}。选择后再核对申请。"
+
+
+async def _conversation_command(state, text, user_id, trace_id, config):
+    """只读操作保留草稿，恢复时重新校验订单并展示申请信息。"""
+    stage = state.get("stage", "collecting")
+    command = text.strip().rstrip("。！!，,？? ")
+    active = stage not in ("submitted", "cancelled", "submit_uncertain") and any(
+        state.get(k) for k in ("order_id", "product_query", "quantity", "reason_code",
+                               "candidate_orders", "candidate_items")
+    )
+
+    def reply(message, **changes):
+        return {"context_reply": True, "messages": [AIMessage(content=message)], **changes}
+
+    if stage == "submit_uncertain" and _parse_confirmation_intent(command) is not True:
+        return reply(f"请求 {state.get('request_id')} 的结果仍待核实。请回复“确认”按原请求号查询，"
+                     "核实前无法取消或修改这笔申请。")
+    if re.fullmatch(r"(请|帮我|麻烦)?(取消|撤销|放弃)(这笔|本次|当前|刚才的|这次)?(退款|售后)?(申请|提交|工单)?|算了|不用了|不退了", command):
+        if stage == "submitted":
+            return reply("工单已经提交，取消草稿无法撤回已提交的工单。")
+        changes = _clear_application()
+        changes.update(stage="cancelled", user_confirmed=False, trace_id=None)
+        return reply("已取消本次申请。如需重新办理，请提供新的申请信息。", **changes)
+    if command in ("暂停申请", "暂停", "先暂停", "稍后继续", "先放一放", "先不提交", "先别提交", "先不退了"):
+        if not active:
+            return reply("当前没有可暂停的申请。")
+        return reply("已保存申请，回复“继续申请”即可恢复。", paused=True, user_confirmed=None)
+    if command in ("恢复", "继续上次申请", "继续", "继续办理", "继续申请", "继续退款", "恢复申请", "恢复上次申请", "接着办"):
+        if not active:
+            return reply("当前没有未提交的申请，请提供订单和商品信息。")
+        return {"paused": False, "user_confirmed": None}
+    if state.get("paused") and _parse_confirmation_intent(command) is True:
+        return {"paused": False, "user_confirmed": None}
+    if stage == "cancelled" and _parse_confirmation_intent(command) is True:
+        return reply("上一笔申请已取消，请重新提供订单和商品信息。")
+
+    if command in ("回顾对话", "刚才查过什么", "回顾本次申请", "总结一下刚才的对话"):
+        summary = recap(state)
+        if active:
+            product = state.get("product_name") or "待选择"
+            qty = f"{state['quantity']} 件" if state.get("quantity") else "待填写"
+            reason = REASON_LABELS.get(state.get("reason_code"), "待核实")
+            summary += f"\n商品：{product}，数量：{qty}，退款原因：{reason}。回复“继续申请”可重新核对。"
+        return reply(summary, paused=active, user_confirmed=None)
+    if command in ("再查一次", "再查一下刚才那笔", "再查一下上次那单", "重新查询上次的订单"):
+        memory = state.get("conversation_memory") or {}
+        if not memory.get("order") or not memory.get("topics"):
+            return reply("请提供需要查询的订单号和查询内容。", paused=active, user_confirmed=None)
+        return {"inquiry_plan": {"intents": memory["topics"], "source": "memory", "order": memory["order"]},
+                "paused": active, "user_confirmed": None}
+
+    plan = await make_plan(text.strip(), state, config)
+    if plan is not None:
+        return {"inquiry_plan": plan, "paused": active, "user_confirmed": None,
+                "inquiry_order": state.get("inquiry_order")}
+    if active and command in ("改一下", "修改", "修改申请", "不对", "我要修改", "先别提交"):
+        return reply("请说明要修改的订单、商品、数量或原因。修改后会重新请您确认。", paused=True)
+    if state.get("needs_reason_choice") and state.get("order_item_id") and state.get("quantity"):
+        if _parse_confirmation_intent(command) is True:
+            return reply(_reason_menu(), user_confirmed=None)
+        choice = re.fullmatch(r"(?:选|原因)?\s*([1-5])(?:号)?", command)
+        if choice:
+            code = tuple(REASON_LABELS)[int(choice.group(1)) - 1]
+            return {"reason_code": code, "reason_detail": state.get("reason_detail") or REASON_LABELS[code],
+                    "needs_reason_choice": False, "reason_candidate": None, "request_id": None,
+                    "user_confirmed": None, "paused": False, "stage": "collecting"}
+    return None
+
+
 async def extract_slots(state: AftersalesState, config: RunnableConfig) -> dict[str, Any]:
     """节点 1：从用户本轮消息中提取新信息，维护槽位与 request_id 生命周期。"""
     user_id = _resolve_user_id(state, config)
@@ -406,45 +510,53 @@ async def extract_slots(state: AftersalesState, config: RunnableConfig) -> dict[
         "ineligible_reason": None,
     }
 
-    # 0. 如果上一笔工单已经提交成功（submitted），开启新一轮对话时防止旧单污染或重复确认
-    base_state: dict[str, Any] = dict(state)
-    if current_stage == "submitted":
-        if _parse_confirmation_intent(user_text) is True:
-            # 用户在建单成功后又误发了一次“确认”，直接标记交由确认节点友好提示，绝不重复建新单
-            return updates
-        reset_fields: dict[str, Any] = {
-            "order_id": None,
-            "order_status": None,
-            "order_delivered_at": None,
-            "order_available_amount_cents": None,
-            "order_item_id": None,
-            "product_name": None,
-            "product_query": None,
-            "unit_price_cents": None,
-            "quantity": None,
-            "reason_code": None,
-            "reason_detail": None,
-            "candidate_orders": [],
-            "candidate_items": [],
-            "refund_history": [],
-            "ineligible_reason": None,
-            "user_confirmed": None,
-            "request_id": None,
-            "trace_id": ensure_trace_id(None, config),
-            "submitted_ticket": None,
-            "retry_count": 0,
-            "recovery_action": None,
-            "last_tool_outcome": None,
-            "stage": "collecting",
-        }
-        updates.update(reset_fields)
-        base_state.update(reset_fields)
+    if state.get("user_id") and state["user_id"] != user_id:
+        raise ValueError("此会话属于其他业务用户，请选择自己的会话。")
+    if len(user_text.encode("utf8")) > MAX_TURN_BYTES:
+        return {"context_reply": True, "inquiry_plan": None, "last_inquiry": None,
+                "user_id": user_id, "user_confirmed": None,
+                "paused": current_stage == "confirming" or bool(state.get("paused")),
+                "messages": [AIMessage(content="消息过长，请分段发送订单、商品、件数和退款原因。申请内容保持不变。")]}
+    updates.update(context_reply=False, paused=False, pending_inquiry=[], inquiry_plan=None,
+                   inquiry_order=None, last_inquiry=None)
+    command = await _conversation_command(state, user_text, user_id, trace_id, config)
+    if command is not None:
+        return {**updates, **command}
+
+    base_state = dict(state)
+    order_match = _ORDER_ID_PATTERN.search(user_text)
+    other_order = (order_match and state.get("order_id")
+                   and order_match.group().upper() != state["order_id"])
+    restart = re.search(r"重新申请|另开一笔|新开一笔|换一单|另一笔申请", user_text)
+    if current_stage == "submitted" and _parse_confirmation_intent(user_text) is True:
+        return updates
+    if current_stage in ("submitted", "cancelled") or other_order or restart:
+        updates.update(_clear_application())
+        updates["trace_id"] = ensure_trace_id(None, config)
+        base_state.update(updates)
         current_stage = "collecting"
+
+    # 修正句只解析替换后的内容，避免先选中被否定的商品或数量。
+    original_text = user_text
+    parts = re.split(r"(?:改为|改成|换成|改退|换退|而是|还是退|实际是|应该是)", user_text, maxsplit=1)
+    if len(parts) > 1 and parts[-1].strip():
+        user_text = parts[-1].strip()
+    user_text = re.sub(r"^(?:不是|不要|别退)[^，,。]+[，,。]\s*(?:是|我要退|要退|退)?", "", user_text)
+    user_text = re.sub(r"^(?:数量|件数)(?:调整为|改到|是|为)?\s*", "", user_text)
+    if re.fullmatch(r"[1-9]\d*|[一二两三四五]", user_text) and base_state.get("order_item_id"):
+        user_text += "件"
+    if re.search(r"(?<!\d)(?:0|零|-\d+)\s*(?:件|个|双|套|只)", user_text):
+        return {**updates, "context_reply": True, "user_confirmed": None,
+                "quantity": None, "request_id": None, "stage": "collecting",
+                "messages": [AIMessage(content="请提供大于零的退货件数。")]}
+    if current_stage == "confirming" and re.search(r"不确认|别提交|不要提交|暂不提交|不提交|等一下", user_text):
+        return {**updates, "context_reply": True, "paused": True, "user_confirmed": None,
+                "messages": [AIMessage(content="已暂停提交，可修改申请或回复“继续申请”。")]}
 
     # 1. 如果上一轮在等用户确认（或提交超时后用户再次确认重试），优先识别明确的确认意图
     confirm_flag: bool | None = None
     if current_stage in ("confirming", "submit_uncertain"):
-        confirm_flag = _parse_confirmation_intent(user_text)
+        confirm_flag = _parse_confirmation_intent(original_text)
         if confirm_flag is True:
             updates["user_confirmed"] = True
             if current_stage == "submit_uncertain":
@@ -457,7 +569,11 @@ async def extract_slots(state: AftersalesState, config: RunnableConfig) -> dict[
     order_match = _ORDER_ID_PATTERN.search(user_text)
     extracted_order_id = order_match.group(0).upper() if order_match else None
     extracted_qty = _parse_quantity(user_text)
-    extracted_reason_code, extracted_reason_detail = _parse_reason(user_text)
+    extracted_reason_code, signals, uncertain = reason_signals(user_text)
+    if user_text != original_text and not signals and reason_signals(original_text)[1]:
+        uncertain = True
+    needs_choice = uncertain
+    candidate = None
     extracted_product_query = _extract_product_keywords(user_text)
 
     # 若上一轮正在让用户从候选订单里选编号（例如“第1个”或“2”）
@@ -486,12 +602,25 @@ async def extract_slots(state: AftersalesState, config: RunnableConfig) -> dict[
         or extracted_reason_code
         or "order_item_id" in updates
     )
-    if confirm_flag is False and not has_any_slot_change:
-        updates["user_confirmed"] = False
-        return updates
+    if confirm_flag is False and not has_any_slot_change and not uncertain:
+        return {**updates, "context_reply": True, "paused": True, "user_confirmed": None,
+                "messages": [AIMessage(content="请说明要修改的内容，或回复“取消”清除申请。")]}
+
+    if (extracted_order_id and extracted_product_query and extracted_qty
+            and not extracted_reason_code and not uncertain
+            and (signals or not base_state.get("reason_code"))):
+        residual = _ORDER_ID_PATTERN.sub("", user_text).replace(extracted_product_query, "")
+        residual = re.sub(r"(?:[0-9]+|[一二两三四五])\s*[件个双套只]|订单号?|单号|申请|退掉|退款?|可以吗", "", residual)
+        residual = residual.strip("的里是掉想把我要，。？！,?！ ")
+        if len(residual) >= 3:
+            candidate = await _classify_reason(residual, config)
+            if accept_candidate(candidate, signals):
+                extracted_reason_code = candidate
+            else:
+                needs_choice = True
 
     # 4. 如果规则未提取到关键字段，调用 LLM 辅助抽取（有异常自动兜底，且对实体值做原文对齐校验防止幻觉污染 State）
-    if not has_any_slot_change:
+    if not has_any_slot_change and not uncertain and _parse_confirmation_intent(user_text) is None:
         llm_data = await _llm_extract_slots(user_text, base_state, config)
         if not extracted_order_id and isinstance(llm_data.get("order_id"), str):
             m = _ORDER_ID_PATTERN.search(llm_data["order_id"])
@@ -506,7 +635,7 @@ async def extract_slots(state: AftersalesState, config: RunnableConfig) -> dict[
                 )
         if not extracted_product_query and isinstance(llm_data.get("product_query"), str):
             cand_pq = llm_data["product_query"].strip()
-            if cand_pq and _is_grounded_in_text(cand_pq, user_text):
+            if cand_pq and _is_grounded_in_text(cand_pq, user_text) and not base_state.get("order_item_id"):
                 extracted_product_query = cand_pq
             elif cand_pq:
                 logger.debug(
@@ -515,26 +644,23 @@ async def extract_slots(state: AftersalesState, config: RunnableConfig) -> dict[
                     cand_pq,
                     user_text,
                 )
-        if extracted_qty is None and isinstance(llm_data.get("quantity"), int) and llm_data["quantity"] > 0:
-            if not base_state.get("quantity") or _contains_any_number(user_text):
-                extracted_qty = llm_data["quantity"]
+        # 退款件数只采纳明确的数量表达，原因描述中的数字不能改写件数。
+        value = llm_data.get("reason_code")
+        if isinstance(value, str) and value in REASON_LABELS and (signals or not base_state.get("reason_code")):
+            candidate = value
+            if accept_candidate(candidate, signals) and not any(
+                llm_data.get(k) is not None for k in ("order_id", "product_query", "quantity", "confirmed")
+            ):
+                extracted_reason_code = candidate
             else:
-                logger.debug(
-                    "[traceId=%s] Ignoring ungrounded LLM quantity=%r for text=%r",
-                    trace_id,
-                    llm_data["quantity"],
-                    user_text,
-                )
-        if not extracted_reason_code and llm_data.get("reason_code") in REASON_LABELS:
-            extracted_reason_code = llm_data["reason_code"]
-            extracted_reason_detail = user_text.strip()
-        if current_stage in ("confirming", "submit_uncertain") and isinstance(llm_data.get("confirmed"), bool):
-            updates["user_confirmed"] = llm_data["confirmed"]
-            if llm_data["confirmed"] is True:
-                return updates
-
+                needs_choice = True
+    if signals and not extracted_reason_code:
+        needs_choice = True
+    if needs_choice:
+        updates.update(reason_candidate=candidate, needs_reason_choice=True, reason_detail=user_text,
+                       reason_code=None, request_id=None, user_confirmed=None)
     # 5. 合并新字段到 State。注意：一旦核心业务槽位发生变更，必须重置 user_confirmed 与 request_id！
-    slot_mutated = False
+    slot_mutated = needs_choice
 
     if extracted_order_id:
         if base_state.get("order_id") != extracted_order_id:
@@ -564,10 +690,11 @@ async def extract_slots(state: AftersalesState, config: RunnableConfig) -> dict[
         updates["quantity"] = extracted_qty
 
     if extracted_reason_code:
+        updates.update(reason_candidate=None, needs_reason_choice=False)
         if base_state.get("reason_code") != extracted_reason_code:
             slot_mutated = True
         updates["reason_code"] = extracted_reason_code
-        updates["reason_detail"] = extracted_reason_detail or user_text.strip()
+        updates["reason_detail"] = user_text.strip()
 
     if slot_mutated:
         updates["user_confirmed"] = None
@@ -779,14 +906,18 @@ async def lookup_order_and_item(state: AftersalesState, config: RunnableConfig) 
 # ============================================================================
 def route_after_extract(
     state: AftersalesState,
-) -> Literal["lookup_order_and_item", "handle_confirmation", "submit_ticket", "recover_submit"]:
+) -> Literal["lookup_order_and_item", "handle_confirmation", "submit_ticket", "recover_submit", "execute_inquiry", "__end__"]:
     """入口抽取后的第一道分流：
     - 已建单完结且用户误发重复确认 → handle_confirmation 友好提示，绝不重复提交
     - 处于超时未明态（submit_uncertain）且用户回复“确认” → 优先进入 recover_submit 按原 request_id 反查
     - 处于确认阶段（confirming）且用户明确回复“确认” → 放行进入 submit_ticket 正式调用 MCP 建单
-    - 处于确认/未明阶段且用户明确回复“取消” → 进入 handle_confirmation 处理取消
+    - 已答复的上下文指令直接结束本轮
     - 其余收集/澄清/修改情况 → 进入 lookup_order_and_item 查单核验
     """
+    if state.get("inquiry_plan"):
+        return "execute_inquiry"
+    if state.get("context_reply"):
+        return END
     stage = state.get("stage", "collecting")
     if stage == "submitted":
         return "handle_confirmation"
@@ -794,14 +925,10 @@ def route_after_extract(
     if stage == "submit_uncertain" and _slots_ready_for_confirmation(state):
         if state.get("user_confirmed") is True:
             return "recover_submit"
-        if state.get("user_confirmed") is False:
-            return "handle_confirmation"
 
     if stage == "confirming" and _slots_ready_for_confirmation(state):
         if state.get("user_confirmed") is True:
             return "submit_ticket"
-        if state.get("user_confirmed") is False:
-            return "handle_confirmation"
 
     return "lookup_order_and_item"
 
@@ -896,6 +1023,12 @@ async def ask_clarification(state: AftersalesState, config: RunnableConfig) -> d
                 refund_history, filter_item_id=state.get("order_item_id")
             )
         )
+    if state.get("needs_reason_choice") and state.get("quantity") and not state.get("reason_code"):
+        lines.append(f"商品「{state['product_name']}」，申请 {state['quantity']} 件。")
+        if state.get("reason_candidate") in REASON_LABELS:
+            lines.append(f"我初步理解的原因是「{REASON_LABELS[state['reason_candidate']]}」，请核实。")
+        lines.append(_reason_menu())
+        return {"stage": "collecting", "messages": [AIMessage(content="\n".join(lines))]}
     missing_prompts: list[str] = []
     if not state.get("quantity"):
         missing_prompts.append("申请退款的**数量**（例如：退 1 件）")
@@ -922,18 +1055,6 @@ async def handle_confirmation(state: AftersalesState, config: RunnableConfig) ->
             "如果您需要申请另一笔订单或商品的退款，请直接告诉我订单号或商品信息。"
         )
         return {"messages": [AIMessage(content=reply)]}
-
-    confirmed = state.get("user_confirmed")
-    if confirmed is False:
-        reply = (
-            "好的，已为您暂缓/取消本次提交（数据库未创建任何工单）。"
-            "您可以直接告诉我需要修改哪一项（订单号、商品、数量或原因），我们继续处理。"
-        )
-        return {
-            "stage": "cancelled",
-            "user_confirmed": False,
-            "messages": [AIMessage(content=reply)],
-        }
 
     # 首次进入确认阶段（或修改槽位后重新进入确认）：由工作流生成并保存唯一 request_id！
     request_id = state.get("request_id") or _generate_request_id()
@@ -979,7 +1100,7 @@ async def handle_confirmation(state: AftersalesState, config: RunnableConfig) ->
             "- 审核提醒：提交后工单将进入 **待人工审核** 状态（先预占额度，人工审核通过后再进入退款），最终状态以系统核定为准。"
         )
     lines.append("")
-    lines.append("信息无误请回复 **“确认”** 正式提交工单；如需修改或放弃请回复 **“取消”**。")
+    lines.append("信息无误请回复 **“确认”** 正式提交工单；可直接说明修改内容，回复“暂停”保留申请，回复“取消”清除申请。")
 
     reply = "\n".join(lines)
     return {
@@ -1308,6 +1429,10 @@ def route_after_recover(
 def build_aftersales_graph() -> StateGraph:
     builder = StateGraph(AftersalesState)
     builder.add_node("extract_slots", extract_slots)
+    builder.add_node("execute_inquiry", execute_inquiry)
+    builder.add_node("remember_turn", remember_turn)
+    builder.add_edge("remember_turn", END)
+    builder.add_edge("execute_inquiry", "remember_turn")
     builder.add_node("lookup_order_and_item", lookup_order_and_item)
     builder.add_node("ask_clarification", ask_clarification)
     builder.add_node("handle_confirmation", handle_confirmation)
@@ -1319,6 +1444,8 @@ def build_aftersales_graph() -> StateGraph:
         "extract_slots",
         route_after_extract,
         {
+            END: "remember_turn",
+            "execute_inquiry": "execute_inquiry",
             "lookup_order_and_item": "lookup_order_and_item",
             "handle_confirmation": "handle_confirmation",
             "submit_ticket": "submit_ticket",
@@ -1338,7 +1465,7 @@ def build_aftersales_graph() -> StateGraph:
         route_after_submit,
         {
             "recover_submit": "recover_submit",
-            END: END,
+            END: "remember_turn",
         },
     )
     builder.add_conditional_edges(
@@ -1346,11 +1473,11 @@ def build_aftersales_graph() -> StateGraph:
         route_after_recover,
         {
             "submit_ticket": "submit_ticket",
-            END: END,
+            END: "remember_turn",
         },
     )
-    builder.add_edge("ask_clarification", END)
-    builder.add_edge("handle_confirmation", END)
+    builder.add_edge("ask_clarification", "remember_turn")
+    builder.add_edge("handle_confirmation", "remember_turn")
     return builder
 
 

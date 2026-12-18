@@ -1,13 +1,4 @@
-"""第 16 天防复发单测：校验 LLM 辅助抽取结果的原文对齐（Grounding Check）与已锁定槽位保护。
-
-复现真实问题：
-- 用户第 1 轮已锁定商品“杯刷”（ITEM-001-C）、数量 1 件；
-- 用户第 2 轮仅补充口语化原因“外壳摔裂了，根本用不了”；
-- 真实本地 0.5B 模型返回 JSON 中 reason_code='DAMAGED' 正确，但幻觉吐出 product_query='杯子'；
-- 修复前：'杯子' not in '杯刷' 会导致已锁定的 order_item_id 被清空；
-- 修复后：未出现在本轮原文中的实体（product_query / order_id / 无数字时的 quantity）被护栏拦截，
-  已锁定槽位保持完好，同时正确采纳 reason_code='DAMAGED'。
-"""
+"""验证跨轮实体保护和模型建议的退款原因确认。"""
 
 from __future__ import annotations
 
@@ -56,18 +47,23 @@ async def test_ungrounded_llm_slots_do_not_overwrite_locked_state() -> None:
         "reason_code": "DAMAGED",
         "confirmed": None,
     }
-    with patch.object(agent_mod, "_llm_extract_slots", new=AsyncMock(return_value=hallucinated_json)):
+    with patch.object(agent_mod, "_llm_extract_slots", new=AsyncMock(return_value=hallucinated_json)) as extract:
         r2 = await graph.ainvoke(
-            {"messages": [HumanMessage(content="外壳摔裂了，根本用不了")]},
+            {"messages": [HumanMessage(content="拆包时外壳已经断成两半")]},
             config=cfg,
         )
 
-    assert r2["stage"] == "confirming", r2.get("stage")
+    extract.assert_awaited_once()
+    assert r2["stage"] == "collecting" and r2["needs_reason_choice"]
     assert r2["order_id"] == "ORD-20261201-001"
     assert r2["order_item_id"] == "ITEM-001-C"
     assert r2["product_name"] == "杯刷"
     assert r2["quantity"] == 1
-    assert r2["reason_code"] == "DAMAGED"
+    assert r2["reason_candidate"] == "DAMAGED" and not r2.get("reason_code")
+    blocked = await graph.ainvoke({"messages": [HumanMessage(content="确认")]}, config=cfg)
+    assert blocked["stage"] == "collecting" and not blocked.get("request_id")
+    review = await graph.ainvoke({"messages": [HumanMessage(content="4")]}, config=cfg)
+    assert review["stage"] == "confirming" and review["reason_code"] == "DAMAGED"
 
     r3 = await graph.ainvoke({"messages": [HumanMessage(content="确认")]}, config=cfg)
     assert r3["stage"] == "submitted"

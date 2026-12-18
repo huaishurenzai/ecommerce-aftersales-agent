@@ -56,6 +56,7 @@ public class TicketService {
     private final PartialRefundRuleProperties ruleProperties;
     private final DemoFaultProperties demoFaultProperties;
     private final TransactionTemplate transactionTemplate;
+    private final RefundOutbox refunds;
 
     public TicketService(
             OrderMapper orderMapper,
@@ -63,7 +64,9 @@ public class TicketService {
             AftersalesTicketMapper ticketMapper,
             PartialRefundRuleProperties ruleProperties,
             DemoFaultProperties demoFaultProperties,
+            RefundOutbox refunds,
             TransactionTemplate transactionTemplate) {
+        this.refunds = refunds;
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
         this.ticketMapper = ticketMapper;
@@ -281,6 +284,7 @@ public class TicketService {
         ticket.setUpdatedAt(now);
 
         ticketMapper.insert(ticket);
+        refunds.recordApproval(ticket);
 
         return toTicketResponse(ticket, order, false);
     }
@@ -369,7 +373,7 @@ public class TicketService {
         }
 
         return transactionTemplate.execute(status -> simulateRefundInTransaction(
-                trimmedTicketId, initialTicket.getOrderId()));
+                trimmedTicketId, initialTicket.getOrderId(), false));
     }
 
     private TicketResponse reviewTicketInTransaction(
@@ -411,12 +415,18 @@ public class TicketService {
 
         if (decision == ReviewDecision.REJECT) {
             releaseReservedQuota(order, ticket);
+        } else {
+            refunds.recordApproval(ticket);
         }
 
         return toTicketResponse(ticket, order, false);
     }
 
-    private TicketResponse simulateRefundInTransaction(String ticketId, String orderId) {
+    void refundFromOutbox(String ticketId, String orderId) {
+        simulateRefundInTransaction(ticketId, orderId, true);
+    }
+
+    private TicketResponse simulateRefundInTransaction(String ticketId, String orderId, boolean delivery) {
         OrderEntity order = orderMapper.selectByIdForUpdate(orderId);
         if (order == null) {
             throw new ApiException(
@@ -436,6 +446,9 @@ public class TicketService {
         }
 
         TicketStatus currentStatus = TicketStatus.fromValue(ticket.getStatus());
+        if (delivery && currentStatus == TicketStatus.REFUNDED) {
+            return toTicketResponse(ticket, order, false);
+        }
         TicketStatus nextStatus = transitionOrThrow(ticketId, currentStatus, TicketAction.SIMULATE_REFUND);
 
         LocalDateTime now = LocalDateTime.now(CHINA_ZONE);
