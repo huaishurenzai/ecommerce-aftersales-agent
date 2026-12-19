@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 
 def cases():
+    from language_benchmark import DATA, ROOT, unseen
     yield from unseen()
     phrases = json.loads((ROOT / "evals/cases/refund_p0.json").read_text(encoding="utf8"))
     for k, (reason, texts) in enumerate(phrases.items()):
@@ -83,6 +84,6 @@ if __name__ == "__main__":
     if args.glm:
         import glm_benchmark
         assert glm_benchmark.settings.COMPATIBLE_MODEL == "glm-4-flash"
-    from language_benchmark import DATA, ROOT, unseen
+    from language_benchmark import ROOT
     from workflow_benchmark import agent, run
     asyncio.run(main(args.glm))

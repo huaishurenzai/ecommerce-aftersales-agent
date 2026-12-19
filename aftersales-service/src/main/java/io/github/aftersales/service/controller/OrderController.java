@@ -4,6 +4,7 @@ import io.github.aftersales.service.dto.OrderDetailResponse;
 import io.github.aftersales.service.dto.OrderSummaryResponse;
 import io.github.aftersales.service.dto.RefundHistoryResponse;
 import io.github.aftersales.service.service.OrderQueryService;
+import io.github.aftersales.service.service.RefundDiagnosisService;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -17,8 +18,17 @@ public class OrderController {
 
     private final OrderQueryService orderQueryService;
 
-    public OrderController(OrderQueryService orderQueryService) {
+    private final RefundDiagnosisService diagnosis;
+
+    public OrderController(OrderQueryService orderQueryService, RefundDiagnosisService diagnosis) {
         this.orderQueryService = orderQueryService;
+        this.diagnosis = diagnosis;
+    }
+
+    @GetMapping("/{orderId}/refund-diagnosis")
+    public RefundDiagnosisService.Snapshot diagnose(@PathVariable("orderId") String orderId,
+                                                     @RequestParam("userId") String userId) {
+        return diagnosis.get(userId, orderId);
     }
 
     @GetMapping

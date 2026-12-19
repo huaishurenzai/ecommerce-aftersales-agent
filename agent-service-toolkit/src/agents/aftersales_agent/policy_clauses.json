@@ -1,0 +1,58 @@
+[
+  {
+    "id": "window",
+    "title": "申请期限",
+    "keywords": "签收后几天内能退 退货期限 售后时效 过期 超期 收货多久 截止时间 最晚申请 还能申请吗",
+    "text": "签收后 {window} 天内可申请售后。",
+    "source": "/api/rules/partial-refund"
+  },
+  {
+    "id": "amount",
+    "title": "金额审核",
+    "keywords": "单笔金额 多少钱 大额退款 金额上限 多少元 超过一百元 金额门槛 人工复核",
+    "text": "单笔退款金额超过 {amount} 需人工审核。",
+    "source": "/api/rules/partial-refund"
+  },
+  {
+    "id": "age",
+    "title": "签收时间审核",
+    "keywords": "签收超过几天转人工 第八天 一周 自动审批 收货天数 审核时间条件",
+    "text": "签收后 {window} 天内可申请售后，超过 {age} 天需人工审核。",
+    "source": "/api/rules/partial-refund"
+  },
+  {
+    "id": "reason",
+    "title": "原因审核",
+    "keywords": "破损 碎了 坏了 质量问题 瑕疵 漏水 损坏 哪些原因 人工审核",
+    "text": "{reason}需人工审核。",
+    "source": "/api/rules/partial-refund"
+  },
+  {
+    "id": "status",
+    "title": "订单条件",
+    "keywords": "订单状态 待发货 未签收 没收到货 在途 已完成 配送中 能否申请",
+    "text": "可申请售后的订单状态为{status}。",
+    "source": "/api/rules/partial-refund"
+  },
+  {
+    "id": "quota",
+    "title": "额度计算",
+    "keywords": "如何计算 可退金额 实付 预占 冻结 占用 待审核 已退 剩余 余额 算法",
+    "text": "剩余可退金额为实付减去已退和预占金额，待审核及已批准未退款的工单占用额度。",
+    "source": "TicketService"
+  },
+  {
+    "id": "release",
+    "title": "额度释放",
+    "keywords": "拒绝 驳回 被拒 退回 释放 恢复 退还额度 什么时候解冻",
+    "text": "审核拒绝后释放该申请预占的金额和件数。",
+    "source": "TicketService"
+  },
+  {
+    "id": "quantity",
+    "title": "部分退款",
+    "keywords": "同一商品 多件 只退一件 分次 部分退 数量 件数 重复申请 已购",
+    "text": "单次申请针对一条商品明细，最多可退购买件数减去已退和预占件数。",
+    "source": "TicketService"
+  }
+]

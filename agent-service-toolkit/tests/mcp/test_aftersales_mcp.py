@@ -43,6 +43,7 @@ async def test_mcp_lists_all_six_tools() -> None:
         "list_user_orders",
         "get_order_detail",
         "get_order_refund_history",
+        "get_refund_diagnosis",
         "get_partial_refund_rules",
         "create_aftersales_ticket",
         "get_ticket_by_request_id",

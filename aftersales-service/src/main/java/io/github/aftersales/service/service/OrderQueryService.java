@@ -27,6 +27,7 @@ import org.springframework.util.StringUtils;
 @Service
 public class OrderQueryService {
 
+    private final RefundTraffic traffic;
     private final OrderMapper orderMapper;
     private final OrderItemMapper orderItemMapper;
     private final AftersalesTicketMapper ticketMapper;
@@ -34,7 +35,8 @@ public class OrderQueryService {
     public OrderQueryService(
             OrderMapper orderMapper,
             OrderItemMapper orderItemMapper,
-            AftersalesTicketMapper ticketMapper) {
+            AftersalesTicketMapper ticketMapper, RefundTraffic traffic) {
+        this.traffic = traffic;
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
         this.ticketMapper = ticketMapper;
@@ -119,19 +121,23 @@ public class OrderQueryService {
                 itemResponses);
     }
 
-    public RefundHistoryResponse getRefundHistory(String orderId, String userId) {
-        validateUserId(userId);
-        requireOwnedOrder(orderId, userId);
-
+    private Map<String, String> productNames(String orderId) {
         List<OrderItemEntity> items = orderItemMapper.selectList(
                 new LambdaQueryWrapper<OrderItemEntity>()
                         .eq(OrderItemEntity::getOrderId, orderId));
 
-        Map<String, String> productNameByItemId = items.stream()
+        return items.stream()
                 .collect(Collectors.toMap(
                         OrderItemEntity::getOrderItemId,
                         OrderItemEntity::getProductName,
                         (a, b) -> a));
+    }
+
+    public RefundHistoryResponse getRefundHistory(String orderId, String userId) {
+        validateUserId(userId);
+        requireOwnedOrder(orderId, userId);
+
+        Map<String, String> productNameByItemId = traffic.names(userId, orderId, () -> productNames(orderId));
 
         List<AftersalesTicketEntity> tickets = ticketMapper.selectList(
                 new LambdaQueryWrapper<AftersalesTicketEntity>()

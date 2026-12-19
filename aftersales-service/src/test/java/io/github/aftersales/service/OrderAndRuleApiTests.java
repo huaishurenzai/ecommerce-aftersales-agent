@@ -19,6 +19,7 @@ import io.github.aftersales.service.mapper.AftersalesTicketMapper;
 import io.github.aftersales.service.mapper.OrderItemMapper;
 import io.github.aftersales.service.mapper.OrderMapper;
 import io.github.aftersales.service.service.OrderQueryService;
+import io.github.aftersales.service.service.RefundDiagnosisService;
 import io.github.aftersales.service.service.RuleQueryService;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -44,12 +45,15 @@ class OrderAndRuleApiTests {
 
     private MockMvc mockMvc;
 
+    @Mock
+    private RefundDiagnosisService diagnosis;
+
     @BeforeEach
     void setUp() {
-        OrderQueryService orderQueryService = new OrderQueryService(orderMapper, orderItemMapper, ticketMapper);
+        OrderQueryService orderQueryService = new OrderQueryService(orderMapper, orderItemMapper, ticketMapper, new io.github.aftersales.service.service.RefundTraffic(false, null, 30));
         RuleQueryService ruleQueryService = new RuleQueryService(new PartialRefundRuleProperties());
         mockMvc = MockMvcBuilders
-                .standaloneSetup(new OrderController(orderQueryService), new RuleController(ruleQueryService))
+                .standaloneSetup(new OrderController(orderQueryService, diagnosis), new RuleController(ruleQueryService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .addFilters(new TraceIdFilter())
                 .build();

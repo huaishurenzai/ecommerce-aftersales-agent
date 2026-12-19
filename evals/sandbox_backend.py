@@ -399,7 +399,7 @@ class SandboxBackend:
                 return self._err("business_error", 403, "ORDER_OWNERSHIP_MISMATCH", "该订单不属于当前用户", trace_id)
             return self._ok(self._serialize_order(order), trace_id)
 
-        if tool_name == "get_order_refund_history":
+        if tool_name in ("get_order_refund_history", "get_refund_diagnosis"):
             oid, uid = args["order_id"], args["user_id"]
             order = self.orders.get(oid)
             if not order:
@@ -411,6 +411,10 @@ class SandboxBackend:
                 for rid in self.ticket_order
                 if self.tickets_by_request[rid]["orderId"] == oid
             ]
+            if tool_name == "get_refund_diagnosis":
+                for ticket in tickets:
+                    ticket.setdefault("failures", 0)
+                return self._ok({**copy.deepcopy(order), "tickets": tickets}, trace_id)
             return self._ok({"orderId": oid, "tickets": tickets}, trace_id)
 
         if tool_name == "get_partial_refund_rules":

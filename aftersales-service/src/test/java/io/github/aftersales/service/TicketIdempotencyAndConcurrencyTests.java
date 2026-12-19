@@ -108,6 +108,29 @@ class TicketIdempotencyAndConcurrencyTests {
     }
 
     @Test
+    void committedReplayDoesNotWaitForOrderWriteLock() throws Exception {
+        var request = new CreateTicketRequest("replay-during-lock", "U-1001", "ORD-20261201-001",
+                "ITEM-001-A", 1, "WRONG_ITEM", null);
+        var original = ticketService.createTicket(request);
+        try (var connection = jdbcTemplate.getDataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            try (var statement = connection.prepareStatement(
+                    "SELECT order_id FROM orders WHERE order_id=? FOR UPDATE")) {
+                statement.setString(1, request.orderId());
+                try (var rows = statement.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    var replay = ticketService.createTicket(request);
+                    assertThat(replay.idempotentReplay()).isTrue();
+                    assertThat(replay.ticketId()).isEqualTo(original.ticketId());
+                    assertThat(replay.refundAmountCents()).isEqualTo(original.refundAmountCents());
+                }
+            } finally {
+                connection.rollback();
+            }
+        }
+    }
+
+    @Test
     void shouldReplayExistingTicketWithoutDoubleReservingQuota() throws Exception {
         String body = """
                 {

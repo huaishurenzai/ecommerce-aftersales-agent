@@ -2,6 +2,7 @@ package io.github.aftersales.service.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import io.github.aftersales.service.common.ApiException;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import io.github.aftersales.service.common.TimeFormatters;
 import io.github.aftersales.service.common.TraceIdFilter;
 import io.github.aftersales.service.config.DemoFaultProperties;
@@ -57,6 +58,7 @@ public class TicketService {
     private final DemoFaultProperties demoFaultProperties;
     private final TransactionTemplate transactionTemplate;
     private final RefundOutbox refunds;
+    private final RefundTraffic traffic;
 
     public TicketService(
             OrderMapper orderMapper,
@@ -65,8 +67,10 @@ public class TicketService {
             PartialRefundRuleProperties ruleProperties,
             DemoFaultProperties demoFaultProperties,
             RefundOutbox refunds,
+            RefundTraffic traffic,
             TransactionTemplate transactionTemplate) {
         this.refunds = refunds;
+        this.traffic = traffic;
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
         this.ticketMapper = ticketMapper;
@@ -93,6 +97,14 @@ public class TicketService {
                 "Received create_ticket requestId={} userId={} orderId={} orderItemId={} qty={} reasonCode={}",
                 requestId, userId, orderId, orderItemId, applyQuantity, reasonCode);
 
+        // 在建单事务之外读取已提交的请求。并发首次提交仍由事务内复查与唯一索引处理。
+        AftersalesTicketEntity committed = findTicketByRequestId(requestId);
+        if (committed != null) {
+            TicketResponse replay = handleExistingTicket(committed, requestHash, null);
+            applyPostCommitDelay(replay);
+            return replay;
+        }
+        traffic.admit(userId, requestId);
         TicketResponse response;
         try {
             response = transactionTemplate.execute(status -> createTicketInTransaction(
@@ -356,7 +368,8 @@ public class TicketService {
         }
 
         return transactionTemplate.execute(status -> reviewTicketInTransaction(
-                trimmedTicketId, initialTicket.getOrderId(), decision, reviewer, comment));
+                trimmedTicketId, initialTicket.getOrderId(), decision, reviewer, comment,
+                request.version() == null ? initialTicket.getVersion() : request.version()));
     }
 
     public TicketResponse simulateRefund(String ticketId) {
@@ -381,9 +394,9 @@ public class TicketService {
             String orderId,
             ReviewDecision decision,
             String reviewer,
-            String comment) {
-        // 按订单加排他行锁，与创建工单保持一致的锁顺序，防止死锁并串行化同单额度变更
-        OrderEntity order = orderMapper.selectByIdForUpdate(orderId);
+            String comment, int expectedVersion) {
+        OrderEntity order = decision == ReviewDecision.REJECT
+                ? orderMapper.selectByIdForUpdate(orderId) : orderMapper.selectById(orderId);
         if (order == null) {
             throw new ApiException(
                     HttpStatus.NOT_FOUND,
@@ -411,7 +424,15 @@ public class TicketService {
         ticket.setReviewComment(comment);
         ticket.setReviewedAt(now);
         ticket.setUpdatedAt(now);
-        ticketMapper.updateById(ticket);
+        ticket.setVersion(expectedVersion + 1);
+        int changed = ticketMapper.update(ticket, new LambdaUpdateWrapper<AftersalesTicketEntity>()
+                .eq(AftersalesTicketEntity::getTicketId, ticketId)
+                .eq(AftersalesTicketEntity::getStatus, TicketStatus.PENDING_REVIEW.name())
+                .eq(AftersalesTicketEntity::getVersion, expectedVersion));
+        if (changed != 1) {
+            throw new ApiException(HttpStatus.CONFLICT, "REVIEW_CONFLICT",
+                    "工单已更新，请重新读取后审核", Map.of("ticketId", ticketId));
+        }
 
         if (decision == ReviewDecision.REJECT) {
             releaseReservedQuota(order, ticket);
@@ -455,6 +476,7 @@ public class TicketService {
         ticket.setStatus(nextStatus.name());
         ticket.setRefundedAt(now);
         ticket.setUpdatedAt(now);
+        ticket.setVersion(ticket.getVersion() + 1);
         ticketMapper.updateById(ticket);
 
         convertReservedToRefundedQuota(order, ticket);
@@ -701,7 +723,7 @@ public class TicketService {
                 idempotentReplay,
                 quotaSnapshot,
                 ticket.getTraceId(),
-                TimeFormatters.toChinaOffset(ticket.getCreatedAt()));
+                TimeFormatters.toChinaOffset(ticket.getCreatedAt()), ticket.getVersion());
     }
 
     private long safeLong(Long value) {

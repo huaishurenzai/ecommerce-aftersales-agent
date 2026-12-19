@@ -32,19 +32,31 @@ class RefundOutbox {
         }
     }
 
+    private static final long LEASE_MS = 5000;
+
     List<Job> due(long now) {
-        return db.query("""
+        return tx.execute(status -> {
+            List<Job> jobs = db.query("""
                 SELECT ticket_id, failures FROM refund_outbox
-                WHERE state='READY' AND next_send_ms<=? ORDER BY next_send_ms, ticket_id LIMIT 50
+                WHERE state='READY' AND next_send_ms<=? ORDER BY next_send_ms, ticket_id LIMIT 50 FOR UPDATE SKIP LOCKED
                 """, (rs, i) -> new Job(rs.getString(1), rs.getInt(2)), now);
+            if (!jobs.isEmpty()) {
+                db.batchUpdate("UPDATE refund_outbox SET next_send_ms=? WHERE ticket_id=?",
+                        jobs, 50, (ps, job) -> {
+                            ps.setLong(1, now + LEASE_MS);
+                            ps.setString(2, job.id());
+                        });
+            }
+            return jobs;
+        });
     }
 
     // Redis 丢失消息时，尚未完成的任务到期后重新投递。
     void sent(Job job, long now) {
         db.update("""
                 UPDATE refund_outbox SET next_send_ms=?
-                WHERE ticket_id=? AND state='READY' AND failures=? AND next_send_ms<=?
-                """, now + 60000, job.id(), job.failures(), now);
+                WHERE ticket_id=? AND state='READY' AND failures=? AND next_send_ms=?
+                """, now + 60000, job.id(), job.failures(), now + LEASE_MS);
     }
 
     void consume(Job job, BiConsumer<String, String> refund) {

@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS aftersales_tickets (
     reason_code VARCHAR(32) NOT NULL,
     reason_detail VARCHAR(500) NULL,
     status VARCHAR(32) NOT NULL,
+    version INT NOT NULL DEFAULT 0,
     review_required TINYINT(1) NOT NULL DEFAULT 0,
     review_reason VARCHAR(200) NULL,
     reviewer VARCHAR(64) NULL,
@@ -55,7 +56,7 @@ CREATE TABLE IF NOT EXISTS aftersales_tickets (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uk_tickets_request_id (request_id),
-    INDEX idx_tickets_order_id (order_id),
+    INDEX idx_ticket_history (order_id, created_at, ticket_id),
     INDEX idx_tickets_user_id (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

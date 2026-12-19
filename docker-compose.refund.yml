@@ -11,6 +11,7 @@ services:
       retries: 10
   aftersales-service:
     environment:
+      REFUND_TRAFFIC_ENABLED: "true"
       REFUND_ASYNC_ENABLED: "true"
       REFUND_ASYNC_REDIS_URI: redis://redis:6379
       REFUND_ASYNC_WORKERS: "4"

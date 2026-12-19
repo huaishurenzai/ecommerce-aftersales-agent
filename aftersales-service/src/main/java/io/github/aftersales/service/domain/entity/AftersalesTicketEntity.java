@@ -7,6 +7,10 @@ import java.time.LocalDateTime;
 
 @TableName("aftersales_tickets")
 public class AftersalesTicketEntity {
+    private int version;
+    public int getVersion() { return version; }
+    public void setVersion(int version) { this.version = version; }
+
 
     @TableId("ticket_id")
     private String ticketId;

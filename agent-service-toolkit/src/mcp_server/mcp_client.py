@@ -251,6 +251,7 @@ class AftersalesMcpClient:
 
     def _build_server_params(self) -> StdioServerParameters:
         env = os.environ.copy()
+        env.pop("REFUND_ACCOUNTS", None)
         if self.java_base_url is not None:
             env["AFTERSALES_JAVA_BASE_URL"] = self.java_base_url
         if self.timeout_seconds is not None:

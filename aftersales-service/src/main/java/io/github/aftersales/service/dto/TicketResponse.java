@@ -21,7 +21,7 @@ public record TicketResponse(
         boolean idempotentReplay,
         OrderQuotaSnapshot orderQuotaSnapshot,
         String traceId,
-        OffsetDateTime createdAt) {
+        OffsetDateTime createdAt, int version) {
 
     public record OrderQuotaSnapshot(
             long paidAmountCents,

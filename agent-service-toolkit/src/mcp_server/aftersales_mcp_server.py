@@ -257,6 +257,15 @@ async def get_order_refund_history(
 
 
 @mcp.tool()
+async def get_refund_diagnosis(order_id: str, user_id: str, trace_id: str | None = None) -> dict[str, Any]:
+    """查询本人订单的退款金额、审核状态与异步任务进度。"""
+    return await _request_java(
+        "GET", f"/api/orders/{order_id}/refund-diagnosis",
+        params={"userId": user_id}, trace_id=trace_id,
+    )
+
+
+@mcp.tool()
 async def get_partial_refund_rules(trace_id: str | None = None) -> dict[str, Any]:
     """查询平台的部分退款业务规则（售后时效、自动通过金额上限、人工审核触发原因等）。"""
     return await _request_java(

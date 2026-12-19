@@ -1,0 +1,13 @@
+﻿question,expected,selected,mode,tools,elapsed_ms
+请问退货期限是从哪天开始计算的？,window,window,model,get_partial_refund_rules,1111
+签收第九天退货还会走人工审核吗？,age,age,delivery_age,get_partial_refund_rules,8
+请问单笔退多少钱以上要审核？,amount,amount,model,get_partial_refund_rules,1137
+商品破损还能自动退款吗？,reason,reason,directory,get_partial_refund_rules,1224
+请问什么订单状态支持部分退款？,status,status,eligibility,get_partial_refund_rules,10
+退款规则里可用金额是如何计算的？,quota,quota,model,get_partial_refund_rules,479
+请问审核拒绝后，预占的部分会释放吗？,release,release,model,get_partial_refund_rules,604
+请问买了多件商品支持分次申请吗？,quantity,quantity,model,get_partial_refund_rules,751
+退款政策里运费由哪一方负责？,abstain,abstain,unsupported,get_partial_refund_rules,10
+售后规则中发票遗失怎么处理？,abstain,abstain,unsupported,get_partial_refund_rules,9
+退款规则里积分也一起退回吗？,abstain,abstain,unsupported,get_partial_refund_rules,9
+退款政策规定要赔偿多少钱？,abstain,abstain,unsupported,get_partial_refund_rules,12

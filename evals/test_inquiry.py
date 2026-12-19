@@ -39,6 +39,20 @@ async def main():
         assert "create_aftersales_ticket" not in calls
         return state, state["messages"][-1].content, calls
 
+    state, reply, tools = await ask("签收超过一周会转人工吗？", "policy")
+    assert tools == ["get_partial_refund_rules"] and "7 天" in reply
+    assert "age" in [ref["id"] for ref in state["last_inquiry"]["citations"]]
+    state, reply, tools = await ask("收到货十天了，是不是得等人工看？", "policy")
+    assert "7 天" in reply and "15 天" in reply and tools == ["get_partial_refund_rules"]
+    state, reply, tools = await ask("退货运费谁出？", "policy")
+    assert "人工客服" in reply and state["last_inquiry"]["citations"] == []
+    with patch.object(inquiry, "get_model") as get_model:
+        model = get_model.return_value.with_config.return_value
+        model.ainvoke = AsyncMock(return_value=HumanMessage(content='{"ids":[99]}'))
+        _, refs, mode = await inquiry.answer_policy("签收后几天内能退", {"aftersalesWindowDays": 15}, {})
+        assert not refs and mode == "fallback"
+    print("PASS policy, unsupported cost, invalid model citation")
+
     draft, _, _ = await ask(f"订单 {A} 的杯刷退一件，发错了")
     assert draft["stage"] == "confirming"
     state, reply, tools = await ask(f"{B} 之前退了多少，还能退多少？退款规则是什么？")

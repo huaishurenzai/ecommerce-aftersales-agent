@@ -152,6 +152,14 @@ Set-Location aftersales-service; .\mvnw.cmd test
 
 ## 项目文档索引
 
+- [售后知识库检索、模型引用与评测](docs/rag-study-plan.md)
+- [双实例审核、MySQL MVCC、缓存与分布式限流](docs/refund-concurrency.md)
+- [退款异常诊断、热点订单并发查询与过载保护](docs/refund-diagnosis.md)
+
+- [退款确认版本控制、独立 API 部署、调用追踪与并发验证](docs/refund-review.md)
+
+- [GLM 直接分类与混合策略对照实验、FastAPI 和 SSE 接口验证](docs/flash-comparison.md)
+
 - [GLM-4-Flash 实测、复合咨询与退款金额核验](docs/glm-agent-review.md)
 - [长对话管理、退款原因澄清与配对评测](docs/agent-p0.md)
 - [售后 Agent 自然语言评测、申请修改与历史会话恢复](docs/agent-language-context.md)

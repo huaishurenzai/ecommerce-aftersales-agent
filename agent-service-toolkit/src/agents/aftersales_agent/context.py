@@ -5,7 +5,7 @@ RECENT_TURNS = 6
 MAX_INPUT_UNITS = 2048
 MAX_TURN_BYTES = 1024
 FRAMING_RESERVE = 112
-TOPICS = {"balance": "可退额度", "history": "退款记录", "policy": "售后规则"}
+TOPICS = {"balance": "可退额度", "history": "退款记录", "policy": "售后规则", "diagnosis": "退款异常"}
 STAGES = {
     "collecting": "补充信息", "clarifying": "选择商品或订单", "confirming": "核对申请",
     "submitted": "已提交", "cancelled": "已取消", "submit_uncertain": "核实提交结果",
