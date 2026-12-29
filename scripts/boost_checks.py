@@ -73,7 +73,7 @@ def database(connect, sql):
             print(c.fetchone()[0])
 
 
-def check(connect, sql, base, peer, redis, wait, stream):
+def check(connect, sql, base, peer, redis, wait):
     user, order = "U-1001", "ORD-20261201-001"
     def history(server):
         r = requests.get(server.replace("/tickets", f"/orders/{order}/refund-history"),
@@ -83,11 +83,20 @@ def check(connect, sql, base, peer, redis, wait, stream):
     body = dict(requestId="audit-a", userId=user, orderId=order, orderItemId="ITEM-001-A",
                 quantity=1, reasonCode="DAMAGED", reasonDetail="test")
     assert not history(base)
+    basic = "refund:basic:" + order
+    assert 0 < redis.ttl(basic) <= 180
+    url = base.replace("/tickets", "/orders/missing/refund-history")
+    for _ in range(2):
+        assert requests.get(url, params={"userId":user},timeout=10).status_code == 404
+    assert redis.get("refund:basic:missing") == "null" and 0 < redis.ttl("refund:basic:missing") <= 10
+    assert requests.get(base.replace("/tickets", "/rules/partial-refund"),timeout=10).ok
+    assert list(redis.scan_iter("refund:rules:*"))
     key = f"refund:names:6:{user}:{order}"
     assert 0 < redis.ttl(key) <= 300
     sql("UPDATE order_items SET product_name='changed' WHERE order_item_id='ITEM-001-A'")
     r = requests.post(base, json=body, timeout=10)
     assert r.ok, r.text
+    assert not redis.exists(basic)
     ticket = r.json()["ticketId"]
     assert r.json()["version"] == 0
     assert history(peer)[0]["productName"] != "changed"
@@ -107,8 +116,8 @@ def check(connect, sql, base, peer, redis, wait, stream):
         codes = sorted(pool.map(simultaneous, [base, peer]))
     assert codes == [200, 409], codes
     wait(lambda: sql("SELECT status,version FROM aftersales_tickets WHERE ticket_id=%s", (ticket,)) == ("REFUNDED", 2))
-    assert redis.info("commandstats")["cmdstat_xadd"]["calls"] == 1
-    print("PASS two reviewers", codes, "version 2, one stream entry")
+    assert sql("SELECT COUNT(*) FROM refund_outbox WHERE biz_id=%s AND status='DONE'", (ticket,)) == (1,)
+    print("PASS two reviewers", codes, "version 2, one completed refund task")
 
     def submit(i):
         return requests.post(base if i%2 else peer, json=dict(body, requestId=f"rate-{i}"), timeout=15).status_code
@@ -121,19 +130,19 @@ def check(connect, sql, base, peer, redis, wait, stream):
     r = requests.post(peer + "/" + second + "/review", timeout=15,
                       json=dict(decision="APPROVE", reviewer="agent", version=0))
     assert r.ok
-    done = "SELECT state FROM refund_outbox WHERE ticket_id=%s"
+    done = "SELECT status FROM refund_outbox WHERE biz_id=%s"
     wait(lambda: sql(done, (second,)) == ("DONE",))
     balance = "SELECT refunded_amount_cents,reserved_amount_cents FROM orders WHERE order_id=%s"
     assert sql(balance, (order,)) == (12000, 0)
     # Recreate pending deliveries without changing the already committed refunds.
-    sql("UPDATE refund_outbox SET state='READY', next_send_ms=UNIX_TIMESTAMP(NOW(3))*1000+2000")
+    sql("UPDATE refund_outbox SET status='PENDING', next_retry_time=UNIX_TIMESTAMP(NOW(3))*1000+2000")
     with connect() as owner, owner.cursor() as cursor:
         owner.begin()
-        cursor.execute("SELECT ticket_id FROM refund_outbox ORDER BY ticket_id LIMIT 1 FOR UPDATE")
+        cursor.execute("SELECT biz_id FROM refund_outbox ORDER BY biz_id LIMIT 1 FOR UPDATE")
         locked = cursor.fetchone()[0]
         free = second if locked == ticket else ticket
         wait(lambda: sql(done, (free,)) == ("DONE",), 8)
-        assert sql(done, (locked,)) == ("READY",)
+        assert sql(done, (locked,)) == ("PENDING",)
         owner.commit()
     wait(lambda: sql(done, (locked,)) == ("DONE",))
     assert sql(balance, (order,)) == (12000, 0)

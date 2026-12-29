@@ -1,5 +1,23 @@
 .local/
 
 .env
+.env.*
+!.env.example
+.pytest_cache/
+.coverage
 __pycache__/
 *.pyc
+*.log
+*.docx
+*.pem
+*.key
+/cvreview*.png
+/AGENTS.md
+**/.claude/
+**/CLAUDE.md
+/docs/*.csv
+/docs/p0-context.json
+/docs/benchmark_*.md
+/docs/eval_agent.md
+/docs/manual-validation.md
+/docs/semantic-benchmark.md

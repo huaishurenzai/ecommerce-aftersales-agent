@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>电商售后工单 Agent · 退款操作演示</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f1f6f5; color: #123a37; font: 16px/1.6 system-ui, "Microsoft YaHei", sans-serif }
+    main { max-width: 1180px; width: 94%; margin: 0 auto; padding: clamp(18px, 3vh, 40px) 0 }
+    header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 18px }
+    svg { width: 42px; height: 42px; background: #087e67; border-radius: 13px; padding: 8px }
+    h1 { margin: 0; font-size: clamp(19px, 3vw, 26px); line-height: 1.3 }
+    small { margin-left: auto; color: #486a64; font-size: 14px }
+    video { display: block; width: 100%; aspect-ratio: 5 / 3; background: #0d3734; border-radius: 18px;
+      box-shadow: 0 10px 24px #082b2110 }
+    nav { display: grid; gap: 8px; margin: 18px 0; grid-template-columns: repeat(5, minmax(0,1fr)) }
+    button { background: white; border: 1px solid #d3e4df; border-radius: 12px; padding: 12px 14px;
+      font: inherit; color: inherit; display: flex; align-items: center; gap: 12px; cursor: pointer }
+    button:hover { border-color: #087e67 }
+    button[aria-current] { color: #fff; background: #087760; border-color: #087760 }
+    button:focus-visible { outline: 3px solid #e59337; outline-offset: 2px }
+    time { font-size: 13px; opacity: .85; font-variant-numeric: tabular-nums }
+    p { margin: 0; color: #3f635c }
+    @media (max-width: 910px) {
+      button { flex-direction: column; gap: 2px; padding: 8px 2px; font-size: 14px }
+    }
+    @media (max-width: 620px) {
+      small { flex-basis: 100% }
+      nav { grid-template-columns: 1fr; margin: 12px 0 }
+      button { flex-direction: row; padding: 10px 16px; gap: 18px; font-size: 16px }
+      video { border-radius: 10px }
+      p { font-size: 14px }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 7h16l1 14H3L4 7Zm4 1V6a4 4 0 0 1 8 0v2M10 11l-3 3 3 3m-3-3h7a3 3 0 0 1 3 3"/>
+    </svg>
+    <h1>电商售后工单 Agent</h1>
+    <small>部分退款演示 · 模拟订单 · 无需登录</small>
+  </header>
+  <video src="refund.mp4" preload="metadata" controls playsinline aria-label="杯刷退款操作演示，点击下方步骤可跳转" aria-describedby="summary">
+    请使用支持 MP4 视频的浏览器播放。
+  </video>
+  <nav aria-label="选择演示步骤">
+    <button data-start="0" aria-current="step"><time>00:00</time>登录并选择订单</button>
+    <button data-start="6.55"><time>00:06</time>说明退款原因</button>
+    <button data-start="14.1"><time>00:14</time>修改申请数量</button>
+    <button data-start="20"><time>00:20</time>核对并授权</button>
+    <button data-start="26.8"><time>00:26</time>查询退款进度</button>
+  </nav>
+  <p id="summary">买家申请退回 1 件杯刷，随后将数量改为 2 件。助手把预计退款从 15 元更新为 30 元。买家核对明细并授权后，系统创建 1 张工单，完成模拟退款。</p>
+</main>
+<script>
+  const video = document.querySelector("video")
+  const chapters = Array.from(document.querySelectorAll("button"))
+  for (const button of chapters) {
+    button.addEventListener("click", () => {
+      video.currentTime = Number(button.dataset.start)
+      video.play().catch(() => video.focus())
+    })
+  }
+  video.addEventListener("timeupdate", () => {
+    const current = chapters.filter(button => Number(button.dataset.start) <= video.currentTime).pop()
+    for (const button of chapters) {
+      if (button === current) button.setAttribute("aria-current", "step")
+      else button.removeAttribute("aria-current")
+    }
+  })
+</script>
+</body>
+</html>

@@ -1,11 +1,11 @@
-"""Hold XACK on a private loopback connection until the test worker exits."""
+"""Hold AMQP Basic.Ack on a private loopback connection until the test worker exits."""
 import select
 import socket
 import socketserver
 import threading
 
 
-def start_ack_hold(stack, redis_port):
+def start_ack_hold(stack, broker_port):
     held = threading.Event()
     release = threading.Event()
 
@@ -14,31 +14,40 @@ def start_ack_hold(stack, redis_port):
             try:
                 self.forward()
             except ConnectionError:
-                # The worker terminates with open Redis connections.
+                # The worker terminates with open AMQP connections.
                 return
 
         def forward(self):
-            with socket.create_connection(("127.0.0.1", redis_port)) as redis:
-                redis.settimeout(5)
+            with socket.create_connection(("127.0.0.1", broker_port)) as broker:
+                broker.settimeout(5)
                 data = b""
-                # Jedis sends one command per round trip in the refund worker.
+                header = True
                 while not release.is_set():
-                    for source in select.select([self.request, redis], [], [], .25)[0]:
+                    for source in select.select([self.request, broker], [], [], .25)[0]:
                         part = source.recv(65536)
                         if not part:
                             return
-                        if source is redis:
+                        if source is broker:
                             self.request.sendall(part)
-                        else:
-                            data += part
-                            if data.count(b"\r\n") < 3:
+                            continue
+                        data += part
+                        if header:
+                            if len(data) < 8:
                                 continue
-                            if data.split(b"\r\n", 3)[2].upper() == b"XACK":
+                            broker.sendall(data[:8])
+                            data = data[8:]
+                            header = False
+                        while len(data) >= 7:
+                            size = 8 + int.from_bytes(data[3:7], "big")
+                            if len(data) < size:
+                                break
+                            # AMQP 0-9-1 method frame, class 60, method 80.
+                            if data[0] == 1 and data[7:11] == bytes([0, 60, 0, 80]):
                                 held.set()
                                 release.wait(60)
                                 return
-                            redis.sendall(data)
-                            data = b""
+                            broker.sendall(data[:size])
+                            data = data[size:]
 
     proxy = stack.enter_context(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler))
     proxy.daemon_threads = True

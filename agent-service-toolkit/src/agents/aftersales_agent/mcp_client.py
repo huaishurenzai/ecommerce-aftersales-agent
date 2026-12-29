@@ -1,13 +1,4 @@
-"""第 9 天：售后 Agent 的 MCP 工具防腐适配层（Anti-Corruption Layer / Adapter）。
-
-职责：
-1. 默认通过标准 MCP stdio 协议（AftersalesMcpClient -> aftersales_mcp_server.py）调用真实 Java 服务。
-2. 抹平 Java 列表摘要 DTO（OrderSummaryResponse.productNames）与明细 DTO 的结构差异，
-   向上层 LangGraph 状态机暴露稳定、统一的领域字典契约。
-3. 统一透传 trace_id，并复用 classify_tool_outcome() 将返回结果归类为确定性决策标签。
-4. 支持通过 RunnableConfig.configurable 注入自定义 mcp_client（便于超时/故障注入测试）
-   或显式开启 use_mock_tools=True（用于离线纯状态机单测）。
-"""
+"""通过 MCP 查询订单、申请退款并按请求编号查询工单。测试时可传入自定义客户端或启用模拟数据。"""
 
 from __future__ import annotations
 
@@ -357,6 +348,7 @@ async def fetch_order_refund_history(
 
 async def fetch_partial_refund_rules(
     *,
+    quote: dict | None = None,
     trace_id: str | None = None,
     config: RunnableConfig | None = None,
 ) -> dict[str, Any]:
@@ -364,6 +356,10 @@ async def fetch_partial_refund_rules(
     eff_trace_id = ensure_trace_id(trace_id, config)
     if _use_mock_tools(config):
         mock_res = mock_get_partial_refund_rules()
+        if quote:
+            order = mock_get_order_detail(quote["orderId"], quote["userId"])["order"]
+            item = next(it for it in order["items"] if it["orderItemId"] == quote["orderItemId"])
+            mock_res["rules"] = {"amountCents": item["unitPriceCents"] * quote["quantity"], "reviewReasons": []}
         return {
             "ok": True,
             "outcome": "OK",
@@ -376,7 +372,7 @@ async def fetch_partial_refund_rules(
     client = _resolve_mcp_client(config)
     res = await client.call_tool(
         "get_partial_refund_rules",
-        {"trace_id": eff_trace_id},
+        {"trace_id": eff_trace_id, **({"quote": quote} if quote else {})},
     )
     outcome = classify_tool_outcome(res)
     if outcome == "OK" and isinstance(res.get("data"), dict):
@@ -405,7 +401,7 @@ async def query_ticket_by_request_id(
     trace_id: str | None = None,
     config: RunnableConfig | None = None,
 ) -> dict[str, Any]:
-    """按幂等键 request_id 反查工单状态（用于提交校验与第 11 天超时恢复）。"""
+    """按幂等键 request_id 反查工单状态（用于提交校验与超时恢复）。"""
     eff_trace_id = ensure_trace_id(trace_id, config)
     if _use_mock_tools(config):
         return {

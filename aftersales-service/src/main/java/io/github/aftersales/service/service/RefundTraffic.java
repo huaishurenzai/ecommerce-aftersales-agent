@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.params.SetParams;
 import redis.clients.jedis.exceptions.JedisException;
 
 @Component
@@ -23,11 +24,11 @@ public class RefundTraffic {
             redis.replicate_commands()
             local t=redis.call('TIME')
             local now=t[1]*1000+math.floor(t[2]/1000)
-            redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',now-60000)
+            redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',now-tonumber(ARGV[3]))
             if redis.call('ZSCORE',KEYS[1],ARGV[1]) then return 1 end
             if redis.call('ZCARD',KEYS[1])>=tonumber(ARGV[2]) then return 0 end
             redis.call('ZADD',KEYS[1],now,ARGV[1])
-            redis.call('PEXPIRE',KEYS[1],60000)
+            redis.call('PEXPIRE',KEYS[1],ARGV[3])
             return 1
             """;
     private final Cache<String, Map<String,String>> local = Caffeine.newBuilder()
@@ -43,11 +44,30 @@ public class RefundTraffic {
         this.limit = limit;
     }
 
+    boolean claim(String request, String owner) {
+        return redis == null || "OK".equals(redis.set("refund:processing:" + request, owner,
+                SetParams.setParams().nx().ex(8)));
+    }
+
+    void release(String request, String owner) {
+        if (redis == null) return;
+        try {
+            redis.eval("if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",
+                    List.of("refund:processing:" + request), List.of(owner));
+        } catch (JedisException ignored) {
+            // The lease expires independently of the transaction.
+        }
+    }
+
     void admit(String user, String request) {
+        check(user, request, limit, 60000);
+    }
+
+    void check(String user, String request, int max, int window) {
         if (redis == null) return;
         try {
             Object allowed = redis.eval(WINDOW, List.of("refund:rate:" + user),
-                    List.of(request, String.valueOf(limit)));
+                    List.of(request, String.valueOf(max), String.valueOf(window)));
             if (Long.valueOf(0).equals(allowed)) {
                 throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED",
                         "申请过于频繁，请稍后重试", Map.of());
@@ -76,6 +96,38 @@ public class RefundTraffic {
             }
             return names;
         });
+    }
+
+    <T> T cached(String key, Class<T> type, Supplier<T> load) {
+        if (redis == null) return load.get();
+        try {
+            String raw = redis.get(key);
+            if (raw != null) return json.readValue(raw, type);
+        } catch (JedisException | java.io.IOException ignored) {
+            return load.get();
+        }
+        T result = load.get();
+        try {
+            redis.setex(key, result == null ? 10 : 180, json.writeValueAsString(result));
+        } catch (JedisException | java.io.IOException ignored) {
+            // The database result is still available.
+        }
+        return result;
+    }
+
+    void invalidateAfterCommit(String orderId) {
+        deleteAfterCommit("refund:basic:" + orderId);
+    }
+
+    void deleteAfterCommit(String key) {
+        if (redis == null) return;
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    public void afterCommit() {
+                        try { redis.del(key); }
+                        catch (JedisException ignored) { /* TTL bounds the lifetime of cached metadata. */ }
+                    }
+                });
     }
 
     @PreDestroy

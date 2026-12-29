@@ -66,10 +66,10 @@ public class RefundDiagnosisService {
             return db.query("""
                     SELECT o.user_id,o.order_id,o.paid_amount_cents,o.refunded_amount_cents,
                            o.reserved_amount_cents,t.ticket_id,t.status,t.refund_amount_cents,
-                           t.review_reason,r.state,r.failures
+                           t.review_reason,CASE r.status WHEN 'DEAD' THEN 'FAILED' WHEN 'PENDING' THEN 'READY' WHEN 'SENT' THEN 'READY' ELSE r.status END,r.retry_count
                     FROM orders o LEFT JOIN aftersales_tickets t
                       ON t.order_id=o.order_id AND t.user_id=o.user_id
-                    LEFT JOIN refund_outbox r ON r.ticket_id=t.ticket_id
+                    LEFT JOIN refund_outbox r ON r.biz_id=t.ticket_id
                     WHERE o.user_id=? AND o.order_id=?
                     ORDER BY t.created_at DESC,t.ticket_id DESC
                     """, (ResultSetExtractor<Snapshot>) rows -> {

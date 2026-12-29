@@ -32,7 +32,7 @@ from schema.models import (
 
 
 class DatabaseType(StrEnum):
-    SQLITE = "sqlite"
+    REDIS = "redis"
     POSTGRES = "postgres"
     MONGO = "mongo"
 
@@ -121,9 +121,9 @@ class Settings(BaseSettings):
 
     # Database Configuration
     DATABASE_TYPE: DatabaseType = (
-        DatabaseType.SQLITE
-    )  # Options: DatabaseType.SQLITE or DatabaseType.POSTGRES
-    SQLITE_DB_PATH: str = "checkpoints.db"
+        DatabaseType.REDIS
+    )  # Options: DatabaseType.REDIS or DatabaseType.POSTGRES
+
 
     # PostgreSQL Configuration
     POSTGRES_USER: str | None = None

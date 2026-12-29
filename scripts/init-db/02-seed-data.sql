@@ -1,4 +1,4 @@
--- 第 18 天：模拟数据初始化脚本（使用相对签收时间，避免日期推进导致 7 天/15 天窗口漂移）
+-- 相对于导入时间设置模拟订单的签收时间。
 
 INSERT INTO demo_record (id, message)
 VALUES (1, 'MySQL connection verified')

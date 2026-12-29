@@ -81,7 +81,7 @@ static_agent = agent.compile(checkpointer=MemorySaver())
 
 
 @pytest.fixture
-def mock_database_settings(mock_env):
+def mock_database_settings():
     """Fixture to ensure database settings are clean"""
     with patch("memory.settings") as mock_settings:
         yield mock_settings

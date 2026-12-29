@@ -1,12 +1,4 @@
-"""第 8 天验收测试：售后 MCP Server + MCP Client 对接真实 Java 服务及三类异常区分。
-
-验收项：
-1. MCP Client 能通过 stdio 发现全部 6 个工具并调用真实 Java Spring Boot 服务（:8081）。
-2. Agent 侧通过统一返回信封与 classify_tool_outcome() 能明确区分：
-   - 额度不足（INSUFFICIENT_QUOTA）
-   - 未查到工单（TICKET_NOT_FOUND）
-   - 工具超时（TOOL_TIMEOUT）
-"""
+"""验证售后 MCP 客户端、Java 接口和工具异常处理。"""
 
 from __future__ import annotations
 
@@ -55,14 +47,14 @@ async def test_mcp_calls_real_java_service() -> None:
     client = AftersalesMcpClient()
 
     # 1. 查询规则
-    rules_res = await client.call_tool("get_partial_refund_rules", {"trace_id": "trc-day8-rules"})
+    rules_res = await client.call_tool("get_partial_refund_rules", {"trace_id": "trc-mcp-rules"})
     assert classify_tool_outcome(rules_res) == "OK", rules_res
     assert rules_res["data"]["aftersalesWindowDays"] == 15
 
     # 2. 查询用户 U-1001 订单列表
     orders_res = await client.call_tool(
         "list_user_orders",
-        {"user_id": "U-1001", "trace_id": "trc-day8-orders"},
+        {"user_id": "U-1001", "trace_id": "trc-mcp-orders"},
     )
     assert classify_tool_outcome(orders_res) == "OK", orders_res
     order_ids = [o["orderId"] for o in orders_res["data"]]
@@ -85,7 +77,7 @@ async def test_mcp_calls_real_java_service() -> None:
     assert len(hist_res["data"]["tickets"]) >= 1
 
     # 4. 创建一张真实工单（杯刷退 1 件 = 1500 分）并按 request_id 反查
-    req_id = f"req-day8-{uuid4().hex[:10]}"
+    req_id = f"req-mcp-{uuid4().hex[:10]}"
     create_res = await client.call_tool(
         "create_aftersales_ticket",
         {
@@ -95,8 +87,8 @@ async def test_mcp_calls_real_java_service() -> None:
             "order_item_id": "ITEM-001-C",
             "quantity": 1,
             "reason_code": "WRONG_ITEM",
-            "reason_detail": "Day 8 MCP 联调测试：杯刷寄错 1 件",
-            "trace_id": "trc-day8-create",
+            "reason_detail": "MCP 联调测试：杯刷寄错 1 件",
+            "trace_id": "trc-mcp-create",
         },
     )
     assert classify_tool_outcome(create_res) == "OK", create_res
@@ -105,7 +97,7 @@ async def test_mcp_calls_real_java_service() -> None:
 
     lookup_res = await client.call_tool(
         "get_ticket_by_request_id",
-        {"request_id": req_id, "trace_id": "trc-day8-lookup"},
+        {"request_id": req_id, "trace_id": "trc-mcp-lookup"},
     )
     assert classify_tool_outcome(lookup_res) == "OK", lookup_res
     assert lookup_res["data"]["ticketId"] == ticket_id
@@ -117,14 +109,14 @@ async def test_mcp_distinguishes_insufficient_quota() -> None:
     res = await client.call_tool(
         "create_aftersales_ticket",
         {
-            "request_id": f"req-day8-over-{uuid4().hex[:8]}",
+            "request_id": f"req-mcp-over-{uuid4().hex[:8]}",
             "user_id": "U-1001",
             "order_id": "ORD-20261202-002",
             "order_item_id": "ITEM-002-A",
             "quantity": 2,
             "reason_code": "DISLIKED",
             "reason_detail": "测试额度不足拒绝",
-            "trace_id": "trc-day8-quota",
+            "trace_id": "trc-mcp-quota",
         },
     )
     assert res["ok"] is False
@@ -141,7 +133,7 @@ async def test_mcp_distinguishes_ticket_not_found() -> None:
         "get_ticket_by_request_id",
         {
             "request_id": f"req-not-exist-{uuid4().hex[:8]}",
-            "trace_id": "trc-day8-notfound",
+            "trace_id": "trc-mcp-notfound",
         },
     )
     assert res["ok"] is False
@@ -165,14 +157,14 @@ async def test_mcp_distinguishes_tool_timeout() -> None:
         res = await slow_client.call_tool(
             "create_aftersales_ticket",
             {
-                "request_id": "req-day8-timeout-001",
+                "request_id": "req-mcp-timeout-001",
                 "user_id": "U-1001",
                 "order_id": "ORD-20261201-001",
                 "order_item_id": "ITEM-001-A",
                 "quantity": 1,
                 "reason_code": "WRONG_ITEM",
                 "reason_detail": "测试工具超时",
-                "trace_id": "trc-day8-timeout",
+                "trace_id": "trc-mcp-timeout",
             },
         )
         assert res["ok"] is False

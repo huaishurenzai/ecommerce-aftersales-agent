@@ -11,6 +11,7 @@ public enum TicketStatus {
     PENDING_REVIEW(false),
     APPROVED(false),
     REJECTED(true),
+    CANCELLED(true),
     REFUNDED(true);
 
     private static final class Transitions {

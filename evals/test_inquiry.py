@@ -51,12 +51,32 @@ async def main():
         model.ainvoke = AsyncMock(return_value=HumanMessage(content='{"ids":[99]}'))
         _, refs, mode = await inquiry.answer_policy("签收后几天内能退", {"aftersalesWindowDays": 15}, {})
         assert not refs and mode == "fallback"
-    print("PASS policy, unsupported cost, invalid model citation")
+        from policy_eval import RULES
+        model.ainvoke = AsyncMock(return_value=HumanMessage(content='{"ids":[1]}'))
+        for opts_pool, expected_mode in [({"policy_pool": "all"}, "directory"), ({"policy_pool": "filtered"}, "model")]:
+            _, refs, mode = await inquiry.answer_policy("签收后几天内能退", RULES, {"configurable": opts_pool})
+            prompt = model.ainvoke.await_args.args[0][0].content
+            assert mode == expected_mode and refs, mode
+            assert ("8. " in prompt) == (mode == "directory")
+        manual = ["faq-21-02", "faq-21-03", "faq-21-04"]
+        with patch.object(inquiry.policy_rag, "candidates", return_value=manual):
+            model.ainvoke = AsyncMock(return_value=HumanMessage(content='{"ids":[1]}'))
+            answer, refs, mode = await inquiry.answer_policy("六楼没有电梯怎么办", RULES, {})
+            assert mode == "model" and refs[0]["id"] == manual[0]
+            assert inquiry.policy_rag.DOCS[manual[0]]["text"] in answer
+            model.ainvoke = AsyncMock(return_value=HumanMessage(content='{"ids":[4]}'))
+            _, refs, mode = await inquiry.answer_policy("六楼没有电梯怎么办", RULES, {})
+            assert not refs and mode == "fallback"
+        with patch.object(inquiry.policy_rag, "candidates", return_value=["faq-18-02","faq-18-03","faq-05-10"]):
+            _, refs, mode = await inquiry.answer_policy("退回的优惠券过期了", RULES, {})
+            assert mode == "extractive" and refs[0]["id"] == "faq-18-03"
+    print("PASS full and filtered policy, unsupported cost, invalid model citation")
 
     draft, _, _ = await ask(f"订单 {A} 的杯刷退一件，发错了")
     assert draft["stage"] == "confirming"
     state, reply, tools = await ask(f"{B} 之前退了多少，还能退多少？退款规则是什么？")
-    assert tools == ["get_order_detail", "get_order_refund_history", "get_partial_refund_rules"]
+    assert sorted(tools) == ["get_order_detail", "get_order_refund_history", "get_partial_refund_rules"]
+    assert tools.index("get_order_detail") < tools.index("get_order_refund_history")
     assert all(v in reply for v in ("¥190.00", "已退 ¥110.00", "剩余可退 ¥80.00", "15 天", "TKT-SEED"))
     assert state["paused"] and state["order_id"] == A and state["request_id"] == draft["request_id"]
     _, reply, _ = await ask("那这单的退款进度呢")

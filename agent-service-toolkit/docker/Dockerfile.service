@@ -10,12 +10,15 @@ COPY uv.lock .
 RUN pip install --no-cache-dir --upgrade "pip>=26.2.2" && pip install --no-cache-dir uv==0.13.5
 RUN uv sync --frozen --no-install-project --no-dev
 
+COPY requirements-semantic.txt .
+RUN pip install --no-cache-dir -r requirements-semantic.txt
+
 COPY src/agents/ ./agents/
 COPY src/core/ ./core/
 COPY src/memory/ ./memory/
 COPY src/mcp_server/ ./mcp_server/
 COPY src/schema/ ./schema/
 COPY src/service/ ./service/
-COPY src/run_service.py .
+COPY src/run_refund_api.py src/refund_checkpoint.py src/refund_api.py src/run_service.py ./
 
 CMD ["python", "run_service.py"]

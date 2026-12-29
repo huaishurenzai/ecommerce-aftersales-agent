@@ -16,6 +16,7 @@ public class RuleController {
         this.ruleQueryService = ruleQueryService;
     }
 
+    @io.github.aftersales.service.service.RateLimit
     @GetMapping("/partial-refund")
     public PartialRefundRuleResponse getPartialRefundRule() {
         return ruleQueryService.getPartialRefundRule();

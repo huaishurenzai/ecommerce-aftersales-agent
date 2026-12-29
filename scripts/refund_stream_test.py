@@ -1,4 +1,4 @@
-"""Run against private, disposable MySQL 8 and Redis processes on loopback."""
+"""Run against private, disposable MySQL 8, RabbitMQ and Redis processes on loopback."""
 import concurrent.futures
 import json
 import math
@@ -52,7 +52,8 @@ def stop(proc):
 
 def run(stack, tmp):
     def launch(name, args, **kwargs):
-        log = stack.enter_context((LOCAL / ("stream-" + name + ".log")).open("wb"))
+        prefix = next((flag[2:]+"-" for flag in ("--pytest","--bench","--cas","--migration","--ack-crash","--offline","--boost","--secure") if flag in sys.argv), "stream-")
+        log = stack.enter_context((LOCAL / (prefix + name + ".log")).open("wb"))
         proc = subprocess.Popen(args, cwd=tmp, stdout=log, stderr=subprocess.STDOUT,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **kwargs)
         stack.callback(stop, proc)
@@ -90,40 +91,97 @@ def run(stack, tmp):
         return cur.fetchone()
 
     base = f"http://127.0.0.1:{http}/api/tickets"
-    stream = "refund-test"
-    group = "refund-workers"
     url = f"jdbc:mysql://127.0.0.1:{sql_port}/refund_test?useSSL=false&serverTimezone=Asia/Shanghai"
-    env = dict(os.environ, AFTERSALES_PORT=str(http), AFTERSALES_DB_URL=url,
+    env = dict(os.environ, REFUND_APPROVAL_REQUIRED="false", AFTERSALES_PORT=str(http), AFTERSALES_DB_URL=url,
                AFTERSALES_DB_USER="root", AFTERSALES_DB_PASSWORD=password,
                SPRING_PROFILES_ACTIVE="local",
-               REFUND_ASYNC_ENABLED="false" if {"--inquiry-only", "--review-only"}.intersection(sys.argv) else "true",
-               REFUND_ASYNC_REDIS_URI=f"redis://127.0.0.1:{queue}", REFUND_ASYNC_STREAM=stream,
+               REFUND_ASYNC_ENABLED="false" if {"--inquiry-only", "--review-only","--pytest"}.intersection(sys.argv) else "true",
+               REFUND_ASYNC_REDIS_URI=f"redis://127.0.0.1:{queue}", SPRING_RABBITMQ_PORT=str(port()),
                REFUND_ASYNC_WORKERS="4", NO_PROXY="localhost,127.0.0.1")
+    secure = "--secure" in sys.argv
+    buyer_key, operator_key = secrets.token_hex(32), secrets.token_hex(32)
+    if secure or "--review-only" in sys.argv:
+        env.update(REFUND_APPROVAL_REQUIRED="true", REFUND_APPROVAL_USERS="U-1001:"+buyer_key,
+                   REFUND_APPROVAL_OPERATORS="staff-01:"+operator_key)
+    if "--cas" in sys.argv:
+        env.update(REFUND_CAS="true", REFUND_TRAFFIC_ENABLED="true", REFUND_TRAFFIC_LIMIT="300")
+    if "--bench" in sys.argv:
+        env.update(REFUND_TRAFFIC_ENABLED="true",REFUND_TRAFFIC_LIMIT="300")
+    if secure:
+        env.update(REFUND_ASYNC_ENABLED="true", AFTERSALES_DEMO_POST_COMMIT_DELAY_MS="2200")
     jar = next((ROOT / "aftersales-service/target").glob("aftersales-service-*.jar"))
-    java_args = [Path(os.environ["JAVA_HOME"]) / "bin" / "java", "-jar", jar]
-    if "--boost" in sys.argv:
-        env.update(REFUND_TRAFFIC_ENABLED="true", REFUND_TRAFFIC_LIMIT="2")
+    isolated_jar = shutil.copy2(jar, tmp / "service.jar")
+    java_args = [Path(os.environ["JAVA_HOME"]) / "bin" / "java", "-jar", isolated_jar]
+    if "--migration" in sys.argv:
+        previous = subprocess.check_output(["git","show","6aa953f:scripts/init-db/01-schema.sql"],
+                                           cwd=ROOT, text=True,encoding="utf8")
+        def execute_script(text):
+            for statement in text.split(";"):
+                if statement.strip():
+                    cur.execute(statement)
+        execute_script(previous)
+        sql("INSERT INTO refund_outbox VALUES('one','READY',1,1000),('two','FAILED',3,0),('three','DONE',0,0)")
+        for script in ("refund-approval.sql","refund-ha.sql"):
+            execute_script((ROOT/"scripts/migrations"/script).read_text(encoding="utf8"))
+        cur.execute("SELECT biz_id,status,retry_count,next_retry_time FROM refund_outbox ORDER BY id")
+        assert sorted(cur.fetchall())==[("one","PENDING",1,1000),("three","DONE",0,0),("two","DEAD",3,0)]
+        assert sql("SELECT COUNT(*) FROM refund_outbox WHERE JSON_UNQUOTE(JSON_EXTRACT(payload,'$.ticket'))=biz_id")== (3,)
+        print("PASS existing outbox migration")
+        return
+    if "--mysql-bench" in sys.argv:
+        from benchmark_mysql import benchmark
+        for statement in (ROOT/"scripts/init-db/01-schema.sql").read_text(encoding="utf8").split(";"):
+            if statement.strip():
+                cur.execute(statement)
+        benchmark(cur)
+        return
+    if {"--boost","--pytest","--review-only","--bench","--cas"}.intersection(sys.argv) or secure:
+        env.update(REFUND_TRAFFIC_ENABLED="true", REFUND_TRAFFIC_LIMIT="2" if "--boost" in sys.argv else env.get("REFUND_TRAFFIC_LIMIT","30"))
         server = os.environ.get("REDIS_SERVER") or shutil.which("redis-server")
         launch("redis", [server, "--bind", "127.0.0.1", "--port", str(queue), "--save", "",
                          "--appendonly", "no"])
         client = redis.Redis(host="127.0.0.1", port=queue, decode_responses=True)
         wait(client.ping)
         stack.callback(client.close)
+    if env["REFUND_ASYNC_ENABLED"] == "true" and "--offline" not in sys.argv:
+        from refund_broker import start_broker
+        broker = start_broker(stack, tmp, launch, port, env)
     if "--ack-crash" in sys.argv:
         from refund_ack_test import start_ack_hold
-        server = os.environ.get("REDIS_SERVER") or shutil.which("redis-server")
-        launch("redis", [server, "--bind", "127.0.0.1", "--port", str(queue), "--save", "",
-                         "--appendonly", "no"])
-        client = redis.Redis(host="127.0.0.1", port=queue, decode_responses=True)
-        wait(client.ping)
-        stack.callback(client.close)
-        proxy, held, release = start_ack_hold(stack, queue)
-        worker = launch("java", java_args, env=dict(env, REFUND_ASYNC_REDIS_URI=f"redis://127.0.0.1:{proxy}"))
+        proxy, held, release = start_ack_hold(stack, int(env["SPRING_RABBITMQ_PORT"]))
+        worker = launch("java", java_args, env=dict(env, SPRING_RABBITMQ_PORT=str(proxy)))
     else:
         launch("java", java_args, env=env)
     wait(lambda: requests.get(base + "/TKT-20261205-0001", timeout=3).ok, 90)
     sql("UPDATE orders SET delivered_at=NOW() - INTERVAL 1 DAY")
 
+    if "--cas" in sys.argv:
+        from benchmark_java import cas_check
+        cas_check(cur,base)
+        return
+    if "--bench" in sys.argv:
+        from benchmark_java import benchmark
+        benchmark(cur,base,wait,client)
+        return
+    if "--pytest" in sys.argv:
+        env.update(REFUND_REDIS_URL=f"redis://127.0.0.1:{queue}", PYTHONWARNINGS="ignore",
+                   AFTERSALES_JAVA_BASE_URL=f"http://127.0.0.1:{http}", OPENAI_API_KEY="sk-fake-openai-key")
+        env.update(PYTHONPATH=os.pathsep.join([str(ROOT/"agent-service-toolkit/src"),str(ROOT/"evals"),
+                                               str(LOCAL/"agent-test-deps"),str(LOCAL/"async-libs")]))
+        endpoint = port()
+        env.update(AGENT_URL=f"http://127.0.0.1:{endpoint}",
+                   LANGSMITH_TRACING="false", LANGCHAIN_TRACING_V2="false", OPENBLAS_NUM_THREADS="1")
+        test_service = launch("toolkit", [sys.executable,"-m","uvicorn","service:app",
+                              "--host","127.0.0.1","--port",str(endpoint)],env=dict(env,USE_FAKE_MODEL="true",DEFAULT_MODEL="fake"))
+        def toolkit_ready():
+            if test_service.poll() is not None:
+                raise RuntimeError("See .local/pytest-toolkit.log")
+            return requests.get(env["AGENT_URL"]+"/info",timeout=5).ok
+        wait(toolkit_ready,240)
+        subprocess.run([sys.executable,"-m","pytest","-q","--asyncio-mode=auto","--tb=short","--run-docker",
+                        "-c","agent-service-toolkit/pyproject.toml","evals","agent-service-toolkit/tests"],
+                       cwd=ROOT,env=env,check=True)
+        return
     if "--boost" in sys.argv:
         from boost_checks import check
         with socket.socket() as sock:
@@ -138,24 +196,38 @@ def run(stack, tmp):
         launch("java-peer", java_args, env=dict(env, AFTERSALES_PORT=str(other), SPRING_SQL_INIT_MODE="never"))
         peer = f"http://127.0.0.1:{other}/api/tickets"
         wait(lambda: requests.get(peer + "/TKT-20261205-0001", timeout=3).ok, 90)
-        check(connect, sql, base, peer, client, wait, stream)
+        check(connect, sql, base, peer, client, wait)
         return
-    if "--review-only" in sys.argv:
+    if "--review-only" in sys.argv or secure:
         import uuid
         api_port = port()
         key = secrets.token_hex(32)
         home = ROOT / "agent-service-toolkit"
         python = home / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         api_env = dict(os.environ, REFUND_PORT=str(api_port), REFUND_HOST="127.0.0.1",
-                       REFUND_ACCOUNTS=json.dumps({"U-1001": key}), SQLITE_DB_PATH=str(tmp / "test.sqlite"),
+                       REFUND_ACCOUNTS=json.dumps({"U-1001": key}), REFUND_REDIS_URL=f"redis://127.0.0.1:{queue}",
                        AFTERSALES_JAVA_BASE_URL=f"http://127.0.0.1:{http}",
                        COMPATIBLE_MODEL="offline", COMPATIBLE_BASE_URL="http://127.0.0.1:1/v1",
                        COMPATIBLE_API_KEY="offline", NO_PROXY="localhost,127.0.0.1")
+        if secure:
+            api_env.update(AFTERSALES_HTTP_TIMEOUT_SECONDS="1.5")
+        for name in ("REFUND_APPROVAL_USERS", "REFUND_APPROVAL_OPERATORS", "MYSQL_PASSWORD"):
+            api_env.pop(name, None)
+        api_env.update(LANGCHAIN_TRACING_V2="false", LANGSMITH_TRACING="false")
+        if "--live" in sys.argv:
+            api_env["REFUND_MODEL"] = "openai-compatible"
+            from dotenv import dotenv_values
+            settings = dotenv_values(home / ".env")
+            if (settings["COMPATIBLE_MODEL"] != "glm-4-flash" or
+                    settings["COMPATIBLE_BASE_URL"].rstrip("/") != "https://open.bigmodel.cn/api/paas/v4"):
+                raise ValueError("Expected Zhipu glm-4-flash")
+            for name in ("COMPATIBLE_BASE_URL", "COMPATIBLE_MODEL", "COMPATIBLE_API_KEY"):
+                api_env[name] = settings[name]
         api = launch("review", [python, home / "src/run_refund_api.py"], env=api_env)
         url = f"http://127.0.0.1:{api_port}"
         def ready():
             if api.poll() is not None:
-                raise RuntimeError("See .local/stream-review.log")
+                raise RuntimeError("Check the review service log in .local")
             return requests.get(url + "/ready", timeout=5).status_code == 204
         wait(ready, 240)
         session = url + "/sessions/" + str(uuid.uuid4())
@@ -164,25 +236,39 @@ def run(stack, tmp):
                                 headers={"Authorization": "Bearer " + key})
             assert res.status_code == expected, (res.status_code, res.text)
             return res.json()
+        if secure:
+            from secure_refund_checks import run_cases
+            run_cases(base, url, key, buyer_key, operator_key, sql, wait, broker, LOCAL, live="--live" in sys.argv)
+            return
         policy = send("messages", {"text": "退款规则是什么？"})
         assert "15 天" in policy["reply"] and "¥100.00" in policy["reply"], policy
         assert "amount" in {ref["id"] for ref in policy["citations"]}
         print("PASS API policy citations and Java thresholds")
         old = send("messages", {"text": "ORD-20261201-001 杯刷退一件，寄错了"})["review"]
+        send("messages", {"text":"查询 ORD-20261202-002 的退款记录"})
+        stop(api)
+        api = launch("review-restart", [python, home / "src/run_refund_api.py"], env=api_env)
+        wait(ready,240)
+        restored = send("messages", {"text":"继续申请"})["review"]
+        assert restored["authorization"]["requestId"] == old["authorization"]["requestId"]
+        print("PASS process restart and draft recovery")
         new = send("messages", {"text": "改成两件"})["review"]
         assert (old["amount_cents"], new["amount_cents"]) == (1500, 3000)
         assert new["changes"] == {"quantity": {"from": 1, "to": 2},
                                   "amount_cents": {"from": 1500, "to": 3000}}
         send("confirm", {"review_id": old["review_id"]}, 409)
         assert sql("SELECT COUNT(*) FROM aftersales_tickets WHERE order_id='ORD-20261201-001'") == (0,)
-        result = send("confirm", {"review_id": new["review_id"]})
+        authorization = requests.post(base+"/authorizations", json=new["authorization"],
+                                      headers={"Authorization": "Bearer "+buyer_key}, timeout=10)
+        authorization.raise_for_status()
+        result = send("confirm", {"review_id": new["review_id"], "approval": authorization.json()["approval"]})
         assert result["stage"] == "submitted"
         send("confirm", {"review_id": new["review_id"]}, 409)
         assert sql("""SELECT COUNT(*),SUM(refund_amount_cents) FROM aftersales_tickets
                       WHERE order_id='ORD-20261201-001'""") == (1, 3000)
         assert result["trace_id"] in (LOCAL / "stream-java.log").read_text(encoding="utf8", errors="replace")
         exercise_diagnosis(http, sql, send)
-        print("PASS HTTP, SQLite, stdio MCP, Java, MySQL, stale/replayed 409, one 3000-cent ticket, trace")
+        print("PASS HTTP, Redis, stdio MCP, Java, MySQL, stale/replayed 409, one 3000-cent ticket, trace")
         return
 
     if "--inquiry-only" in sys.argv:
@@ -206,14 +292,14 @@ def run(stack, tmp):
                              quantity=1, reasonCode=reason, reasonDetail="test"))["ticketId"]
 
     def state(ticket):
-        return sql("SELECT state, failures FROM refund_outbox WHERE ticket_id=%s", (ticket,))
+        return sql("SELECT status, retry_count FROM refund_outbox WHERE biz_id=%s", (ticket,))
 
     if "--ack-crash" in sys.argv:
         sql("CREATE TABLE refund_changes (amount BIGINT NOT NULL)")
         sql("""CREATE TRIGGER audit_refund AFTER UPDATE ON orders FOR EACH ROW
                INSERT INTO refund_changes(amount) VALUES (NEW.refunded_amount_cents-OLD.refunded_amount_cents)""")
         ticket = create("post-commit-crash")
-        assert held.wait(45), "XACK not observed"
+        assert held.wait(45), "Basic.Ack not observed"
 
         def check_balance():
             assert state(ticket) == ("DONE", 0)
@@ -222,15 +308,14 @@ def run(stack, tmp):
             assert sql("SELECT COUNT(*),SUM(amount) FROM refund_changes WHERE amount<>0") == (1, 1500)
 
         check_balance()
-        assert client.xpending(stream, group)["pending"] == 1
-        assert client.xrange(stream)[0][1]["ticket"] == ticket
+        wait(lambda: broker.status().message_count == 0)
         stop(worker)
         release.set()
-        assert client.xpending(stream, group)["pending"] == 1
+        wait(lambda: broker.status().message_count == 1)
         launch("java-restarted", java_args, env=env)
-        wait(lambda: client.xpending(stream, group)["pending"] == 0 and client.xlen(stream) == 0, 100)
+        wait(lambda: broker.status().consumer_count > 0 and broker.status().message_count == 0, 100)
         check_balance()
-        print("PASS post-commit crash: pending 1 -> 0, one balance change, 1500 cents, DONE")
+        print("PASS post-commit crash, broker redelivery, one balance change, 1500 cents, DONE")
         return
 
     sql("""CREATE TRIGGER reject_job BEFORE INSERT ON refund_outbox FOR EACH ROW
@@ -246,53 +331,57 @@ def run(stack, tmp):
     assert sql("SELECT reserved_quantity FROM order_items WHERE order_item_id='ITEM-001-C'") == (0,)
     sql("DROP TRIGGER reject_job")
     print("PASS outbox insert rollback", flush=True)
-    first = create("offline")
-    assert state(first) == ("READY", 0)
+    first = create("first")
+    if "--offline" in sys.argv:
+        wait(lambda: state(first) == ("DONE", 0))
+        assert sql("SELECT refunded_amount_cents FROM orders WHERE order_id='ORD-20261201-001'") == (1500,)
+        print("PASS MySQL accounting during RabbitMQ outage")
+        return
+    wait(lambda: broker.status().consumer_count == 4)
     manual = create("manual", item="ITEM-001-B")
-    post(f"/{manual}/simulate-refund", {})
+    if state(manual) != ("DONE", 0):
+        response = requests.post(base + f"/{manual}/simulate-refund", json={}, timeout=20)
+        assert response.status_code in (200,409)
     pending = create("review", item="ITEM-001-A", reason="DAMAGED")
     assert state(pending) is None
     post(f"/{pending}/review", dict(decision="APPROVE", reviewer="test"))
-    assert state(pending) == ("READY", 0)
-    # Hold this row for the interrupted consumer test.
-    sql("UPDATE refund_outbox SET next_send_ms=9999999999999 WHERE ticket_id=%s", (pending,))
     rejected = create("reject", item="ITEM-001-A", reason="DAMAGED")
     post(f"/{rejected}/review", dict(decision="REJECT", reviewer="test"))
     assert state(rejected) is None
-    print("PASS Redis offline, manual refund, review approval and rejection", flush=True)
-
-    server = os.environ.get("REDIS_SERVER") or shutil.which("redis-server")
-    launch("redis", [server, "--bind", "127.0.0.1", "--port", str(queue), "--save", "",
-                     "--appendonly", "no"])
-    client = redis.Redis(host="127.0.0.1", port=queue, decode_responses=True)
-    wait(client.ping)
-    stack.callback(client.close)
-    wait(lambda: state(first) == state(manual) == ("DONE", 0))
-    # Deliver to a consumer that exits without acknowledging.
-    with client.pipeline() as pipeline:
-        pipeline.xadd(stream, {"ticket": pending, "attempt": 0})
-        pipeline.xreadgroup(group, "interrupted", {stream: ">"}, count=1)
-        _, batch = pipeline.execute()
-    assert batch and batch[0][1][0][1]["ticket"] == pending
-    wait(lambda: state(pending) == ("DONE", 0), 25)
+    wait(lambda: state(first) == state(manual) == state(pending) == ("DONE", 0))
     for _ in range(16):
-        client.xadd(stream, {"ticket": first, "attempt": 0})
-    wait(lambda: client.xlen(stream) == 0)
-    assert client.xpending(stream, group)["pending"] == 0
+        broker.publish(first, 0)
+    broker.channel.basic_publish("", broker.queue, b"invalid", mandatory=True)
+    wait(lambda: broker.status(".invalid").message_count == 1)
+    wait(lambda: broker.status().message_count == 0)
     assert sql("SELECT reserved_amount_cents,refunded_amount_cents FROM orders WHERE order_id='ORD-20261201-001'") == (0, 14000)
-    print("PASS pending recovery, 16 duplicates, no double refund", flush=True)
+    print("PASS invalid message isolated, 16 duplicates, no double refund", flush=True)
 
     # A trigger simulates a persistent write failure only in this disposable database.
     sql("""CREATE TRIGGER reject_refund BEFORE UPDATE ON aftersales_tickets FOR EACH ROW
            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='refund unavailable'""")
     bad = create("retry")
-    wait(lambda: state(bad) == ("FAILED", 3))
+    wait(lambda: state(bad) == ("DEAD", 3))
     assert sql("SELECT status FROM aftersales_tickets WHERE ticket_id=%s", (bad,)) == ("APPROVED",)
     assert sql("SELECT reserved_amount_cents FROM orders WHERE order_id='ORD-20261201-001'") == (1500,)
     sql("DROP TRIGGER reject_refund")
-    sql("UPDATE refund_outbox SET state='READY',next_send_ms=0 WHERE ticket_id=%s", (bad,))
+    sql("UPDATE refund_outbox SET status='PENDING',next_retry_time=0 WHERE biz_id=%s", (bad,))
     wait(lambda: state(bad) == ("DONE", 3))
     print("PASS three failures, rollback and explicit retry", flush=True)
+
+    sql("""INSERT INTO orders(order_id,user_id,status,delivered_at,paid_amount_cents)
+           VALUES('retry-order','U-1001','DELIVERED',NOW() - INTERVAL 1 DAY,1500)""")
+    sql("""INSERT INTO order_items(order_item_id,order_id,sku_id,product_name,
+           unit_price_cents,quantity,paid_amount_cents)
+           VALUES('retry-item','retry-order','sku','brush',1500,1,1500)""")
+    sql("""CREATE TRIGGER transient_lock BEFORE UPDATE ON aftersales_tickets FOR EACH ROW
+           SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO=1213, MESSAGE_TEXT='retry transaction'""")
+    transient = create("transient", "retry-order", "retry-item")
+    wait(lambda: state(transient) == ("PENDING", 3))
+    sql("DROP TRIGGER transient_lock")
+    wait(lambda: state(transient) == ("DONE", 3))
+    assert sql("SELECT reserved_amount_cents,refunded_amount_cents FROM orders WHERE order_id='retry-order'") == (0,1500)
+    print("PASS automatic recovery after three transient failures", flush=True)
 
     # One hot order, with manual review so the reserved quota remains observable.
     import threading
@@ -348,8 +437,8 @@ def run(stack, tmp):
         times = sorted(executor.map(submit, range(count)))
     elapsed = time.perf_counter() - begin
     wait(lambda: sql("""SELECT COUNT(*) FROM orders o JOIN aftersales_tickets t USING(order_id)
-                        JOIN refund_outbox r USING(ticket_id)
-                        WHERE o.order_id LIKE 'load-%' AND t.status='REFUNDED' AND r.state='DONE'
+                        JOIN refund_outbox r ON r.biz_id=t.ticket_id
+                        WHERE o.order_id LIKE 'load-%' AND t.status='REFUNDED' AND r.status='DONE'
                         AND o.reserved_amount_cents=0 AND o.refunded_amount_cents=1500""") == (count,))
     result = dict(requests=count, threads=20, workers=4, post_per_sec=round(count / elapsed, 2),
                   p50_ms=round(median(times), 2), p95_ms=round(times[math.ceil(.95 * count)-1], 2),
@@ -365,8 +454,8 @@ def exercise_diagnosis(http, sql, send):
     def ask():
         return send("messages", {"text": f"{order} 退款为什么还没到账，还能退多少？"})
     assert ask()["diagnosis"][0]["code"] == "NO_TASK"
-    sql("""INSERT INTO refund_outbox(ticket_id, state, failures)
-           SELECT ticket_id, 'FAILED', 3 FROM aftersales_tickets WHERE order_id=%s""", (order,))
+    sql("""INSERT INTO refund_outbox(biz_id, status, retry_count,payload)
+           SELECT ticket_id, 'DEAD', 3, JSON_OBJECT('ticket',ticket_id) FROM aftersales_tickets WHERE order_id=%s""", (order,))
     failed = ask()
     assert failed["diagnosis"][0]["code"] == "FAILED" and "失败 3 次" in failed["reply"]
     assert "剩余可退 ¥185.00" in failed["reply"]
@@ -386,7 +475,7 @@ def exercise_diagnosis(http, sql, send):
     with concurrent.futures.ThreadPoolExecutor(count) as pool:
         rows = list(pool.map(poll, range(count)))
     reads = len(set(key for key, _ in rows))
-    sql("UPDATE refund_outbox SET state='READY' WHERE state='FAILED'")
+    sql("UPDATE refund_outbox SET status='PENDING' WHERE status='DEAD'")
     assert ask()["diagnosis"][0]["code"] == "RETRY"
     assert sql("SELECT COUNT(*) FROM aftersales_tickets WHERE order_id=%s", (order,)) == (1,)
     stats = dict(requests=count, reads=reads, merged=count-reads, p95_ms=round(sorted(ms for _,ms in rows)[94],2))

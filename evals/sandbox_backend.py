@@ -1,13 +1,4 @@
-"""第 14 天：每个回归用例独立的有状态内存沙箱后端与 MCP 客户端适配器。
-
-核心职责：
-1. 隔离性：每条用例实例化一个全新的 SandboxBackend，互不污染工单与额度账本。
-2. 账本一致性：复刻 Java 后端的核心规则（尾差兜底金额计算、R1/R2/R3 人工审核判定、
-   request_id 幂等与 request_hash 冲突检测、两级额度预占与防超退校验）。
-3. 故障注入：支持在 create_aftersales_ticket 注入 TIMEOUT_AFTER_COMMIT / TIMEOUT_BEFORE_COMMIT，
-   以及在 get_ticket_by_request_id 注入 TIMEOUT。
-4. 可观测性：记录完整的 tool_trace（含每次工具名、参数、outcome、trace_id），供第 16 天分析。
-"""
+"""为每个回归用例提供独立的内存订单、工单和故障模拟。"""
 
 from __future__ import annotations
 
@@ -15,6 +6,8 @@ from collections import deque
 import copy
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
+from pathlib import Path
 from typing import Any
 
 CHINA_TZ = timezone(timedelta(hours=8))
@@ -25,198 +18,9 @@ def _iso_days_ago(days: int) -> str:
     return dt.isoformat()
 
 
-def _default_rules() -> dict[str, Any]:
-    return {
-        "aftersalesWindowDays": 15,
-        "autoApproveMaxAmountCents": 10000,
-        "autoApproveMaxDaysSinceDelivered": 7,
-        "manualReviewReasonCodes": ["DAMAGED", "QUALITY_ISSUE"],
-        "eligibleOrderStatuses": ["DELIVERED", "COMPLETED"],
-    }
-
-
 def _default_seed() -> dict[str, Any]:
-    return {
-        "rules": _default_rules(),
-        "orders": {
-            "ORD-20261201-001": {
-                "orderId": "ORD-20261201-001",
-                "userId": "U-1001",
-                "status": "DELIVERED",
-                "deliveredDaysAgo": 2,
-                "paidAmountCents": 21500,
-                "refundedAmountCents": 0,
-                "reservedAmountCents": 0,
-                "items": [
-                    {
-                        "orderItemId": "ITEM-001-A",
-                        "skuId": "SKU-CUP-01",
-                        "productName": "保温杯（白色 500ml）",
-                        "unitPriceCents": 6000,
-                        "quantity": 2,
-                        "refundedQuantity": 0,
-                        "reservedQuantity": 0,
-                        "paidAmountCents": 12000,
-                        "refundedAmountCents": 0,
-                        "reservedAmountCents": 0,
-                    },
-                    {
-                        "orderItemId": "ITEM-001-B",
-                        "skuId": "SKU-CUP-02",
-                        "productName": "保温杯（黑色 500ml）",
-                        "unitPriceCents": 6500,
-                        "quantity": 1,
-                        "refundedQuantity": 0,
-                        "reservedQuantity": 0,
-                        "paidAmountCents": 6500,
-                        "refundedAmountCents": 0,
-                        "reservedAmountCents": 0,
-                    },
-                    {
-                        "orderItemId": "ITEM-001-C",
-                        "skuId": "SKU-BRUSH-01",
-                        "productName": "杯刷",
-                        "unitPriceCents": 1500,
-                        "quantity": 2,
-                        "refundedQuantity": 0,
-                        "reservedQuantity": 0,
-                        "paidAmountCents": 3000,
-                        "refundedAmountCents": 0,
-                        "reservedAmountCents": 0,
-                    },
-                ],
-            },
-            "ORD-20261202-002": {
-                "orderId": "ORD-20261202-002",
-                "userId": "U-1001",
-                "status": "DELIVERED",
-                "deliveredDaysAgo": 4,
-                "paidAmountCents": 19000,
-                "refundedAmountCents": 11000,
-                "reservedAmountCents": 0,
-                "items": [
-                    {
-                        "orderItemId": "ITEM-002-A",
-                        "skuId": "SKU-TEE-01",
-                        "productName": "纯棉 T 恤（L 码）",
-                        "unitPriceCents": 8000,
-                        "quantity": 2,
-                        "refundedQuantity": 1,
-                        "reservedQuantity": 0,
-                        "paidAmountCents": 16000,
-                        "refundedAmountCents": 8000,
-                        "reservedAmountCents": 0,
-                    },
-                    {
-                        "orderItemId": "ITEM-002-B",
-                        "skuId": "SKU-SOCK-01",
-                        "productName": "运动袜（3 双装）",
-                        "unitPriceCents": 3000,
-                        "quantity": 1,
-                        "refundedQuantity": 1,
-                        "reservedQuantity": 0,
-                        "paidAmountCents": 3000,
-                        "refundedAmountCents": 3000,
-                        "reservedAmountCents": 0,
-                    },
-                ],
-            },
-            "ORD-20261203-003": {
-                "orderId": "ORD-20261203-003",
-                "userId": "U-1001",
-                "status": "DELIVERED",
-                "deliveredDaysAgo": 1,
-                "paidAmountCents": 22000,
-                "refundedAmountCents": 0,
-                "reservedAmountCents": 0,
-                "items": [
-                    {
-                        "orderItemId": "ITEM-003-A",
-                        "skuId": "SKU-HEADSET-01",
-                        "productName": "无线降噪耳机（星耀黑）",
-                        "unitPriceCents": 18000,
-                        "quantity": 1,
-                        "refundedQuantity": 0,
-                        "reservedQuantity": 0,
-                        "paidAmountCents": 18000,
-                        "refundedAmountCents": 0,
-                        "reservedAmountCents": 0,
-                    },
-                    {
-                        "orderItemId": "ITEM-003-B",
-                        "skuId": "SKU-CASE-01",
-                        "productName": "耳机硅胶保护套",
-                        "unitPriceCents": 4000,
-                        "quantity": 1,
-                        "refundedQuantity": 0,
-                        "reservedQuantity": 0,
-                        "paidAmountCents": 4000,
-                        "refundedAmountCents": 0,
-                        "reservedAmountCents": 0,
-                    },
-                ],
-            },
-            "ORD-20261204-004": {
-                "orderId": "ORD-20261204-004",
-                "userId": "U-2002",
-                "status": "DELIVERED",
-                "deliveredDaysAgo": 2,
-                "paidAmountCents": 12900,
-                "refundedAmountCents": 0,
-                "reservedAmountCents": 0,
-                "items": [
-                    {
-                        "orderItemId": "ITEM-004-A",
-                        "skuId": "SKU-MOUSE-01",
-                        "productName": "无线静音鼠标",
-                        "unitPriceCents": 12900,
-                        "quantity": 1,
-                        "refundedQuantity": 0,
-                        "reservedQuantity": 0,
-                        "paidAmountCents": 12900,
-                        "refundedAmountCents": 0,
-                        "reservedAmountCents": 0,
-                    }
-                ],
-            },
-        },
-        "tickets": [
-            {
-                "ticketId": "TKT-SEED-0001",
-                "requestId": "req-hist-0001",
-                "requestHash": "seed-hash-1",
-                "userId": "U-1001",
-                "orderId": "ORD-20261202-002",
-                "orderItemId": "ITEM-002-A",
-                "productName": "纯棉 T 恤（L 码）",
-                "quantity": 1,
-                "refundAmountCents": 8000,
-                "reasonCode": "DISLIKED",
-                "reasonDetail": "历史退款：尺码偏大",
-                "status": "REFUNDED",
-                "reviewRequired": False,
-                "reviewReason": None,
-                "traceId": "trc-seed-1",
-            },
-            {
-                "ticketId": "TKT-SEED-0002",
-                "requestId": "req-hist-0002",
-                "requestHash": "seed-hash-2",
-                "userId": "U-1001",
-                "orderId": "ORD-20261202-002",
-                "orderItemId": "ITEM-002-B",
-                "productName": "运动袜（3 双装）",
-                "quantity": 1,
-                "refundAmountCents": 3000,
-                "reasonCode": "WRONG_ITEM",
-                "reasonDetail": "历史退款：寄错颜色",
-                "status": "REFUNDED",
-                "reviewRequired": False,
-                "reviewReason": None,
-                "traceId": "trc-seed-2",
-            },
-        ],
-    }
+    package = Path(__file__).resolve().parents[1] / "agent-service-toolkit/src/agents/aftersales_agent"
+    return json.loads((package / "sample_orders.json").read_text(encoding="utf-8"))
 
 
 def _request_hash(user_id: str, order_id: str, order_item_id: str, qty: int, reason_code: str) -> str:
@@ -225,7 +29,7 @@ def _request_hash(user_id: str, order_id: str, order_item_id: str, qty: int, rea
 
 
 class SandboxBackend:
-    """单用例隔离的内存售后后端（兼容 MCP 返回信封契约）。"""
+    """为每条用例提供独立订单和工单，并按 MCP 工具格式返回结果。"""
 
     def __init__(
         self,
@@ -418,6 +222,19 @@ class SandboxBackend:
             return self._ok({"orderId": oid, "tickets": tickets}, trace_id)
 
         if tool_name == "get_partial_refund_rules":
+            if q := args.get("quote"):
+                order = self.orders[q["orderId"]]
+                item = next(it for it in order["items"] if it["orderItemId"] == q["orderItemId"])
+                amount = (self._item_available_cents(item) if q["quantity"] == self._item_available_qty(item)
+                          else item["unitPriceCents"] * q["quantity"])
+                reasons = []
+                if amount > self.rules["autoApproveMaxAmountCents"]:
+                    reasons.append("R1_HIGH_AMOUNT")
+                if q["reasonCode"] in self.rules["manualReviewReasonCodes"]:
+                    reasons.append("R2_SENSITIVE_REASON")
+                if order.get("_deliveredDaysAgo", 0) > self.rules["autoApproveMaxDaysSinceDelivered"]:
+                    reasons.append("R3_EXTENDED_WINDOW")
+                return self._ok(dict(amountCents=amount,reviewReasons=reasons),trace_id)
             return self._ok(copy.deepcopy(self.rules), trace_id)
 
         if tool_name == "get_ticket_by_request_id":

@@ -1,11 +1,11 @@
-"""Check conversation edits, interruption and restoration using SQLite checkpoints."""
+"""Check conversation edits, interruption and restoration using Redis checkpoints."""
 import asyncio
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from runner import SandboxBackend, HumanMessage, build_aftersales_graph
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from refund_checkpoint import RedisSaver
 
 ROOT = Path(__file__).resolve().parents[1]
 START = "订单 ORD-20261201-001 的杯刷退 1 件，寄错了"
@@ -15,11 +15,11 @@ async def main():
     local = ROOT / ".local"
     local.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=local) as directory:
-        path = str(Path(directory) / "sessions.sqlite")
+        path = str(Path(directory) / "sessions.redis")
         backend = SandboxBackend()
-        # Each turn reopens SQLite and rebuilds the graph, including after a pause.
+        # Each turn reopens Redis and rebuilds the graph, including after a pause.
         async def send(text, thread="a", user="U-1001"):
-            async with AsyncSqliteSaver.from_conn_string(path) as saver:
+            async with RedisSaver.from_conn_string(path) as saver:
                 graph = build_aftersales_graph().compile(checkpointer=saver)
                 opts = dict(thread_id=thread, user_id=user, mcp_client=backend,
                             disable_llm_extraction=True)
@@ -39,7 +39,7 @@ async def main():
         b = await send("确认")
         assert b["stage"] == "confirming" and b["request_id"] == a["request_id"]
         assert not backend.get_snapshot(a["order_id"])["new_tickets"]
-        print("PASS SQLite reopen, independent thread, rules, history and resume")
+        print("PASS Redis reopen, independent thread, rules, history and resume")
         b = await send("确认，数量改成两件")
         assert b["quantity"] == 2 and b["stage"] == "confirming" and b["request_id"] != a["request_id"]
         c = await send("不是寄错了，而是质量有问题")

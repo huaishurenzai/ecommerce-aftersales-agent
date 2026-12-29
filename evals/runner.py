@@ -1,4 +1,4 @@
-"""第 14 天：电商售后 Agent 回归测试运行器。
+"""电商售后 Agent 回归测试运行器。
 
 特性：
 - 每个案例从完全独立的 SandboxBackend 初始数据 + MemorySaver 会话开始，绝不互相污染；
@@ -366,12 +366,12 @@ async def run_suite(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Day 14 电商售后 Agent 回归测试运行器")
+    parser = argparse.ArgumentParser(description="电商售后 Agent 回归测试运行器")
     parser.add_argument(
         "--cases",
         nargs="+",
         type=Path,
-        default=[REPO_ROOT / "evals" / "cases" / "day14_core.json"],
+        default=[REPO_ROOT / "evals" / "cases" / "core.json"],
         help="一个或多个用例 JSON 文件路径",
     )
     parser.add_argument("--split", default=None, help="按 split 过滤（例如 core / dev / holdout）")

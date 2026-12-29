@@ -43,10 +43,10 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-@SpringBootTest
+@SpringBootTest(properties = "refund.approval.required=false")
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:aftersales_day5_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "spring.datasource.url=jdbc:h2:mem:aftersales_idempotency_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -107,6 +107,24 @@ class TicketIdempotencyAndConcurrencyTests {
                 """);
     }
 
+    @Autowired
+    private io.github.aftersales.service.service.RuleQueryService rules;
+
+    @Test
+    void quoteAndCreationReadTheSameThresholds() {
+        try {
+            rules.updateThresholds(15,100,7);
+            assertThat(rules.getPartialRefundRule().autoApproveMaxAmountCents()).isEqualTo(100);
+            var quote = ticketService.quote("U-1001","ORD-20261201-001","ITEM-001-A",1,"WRONG_ITEM");
+            assertThat(quote.reviewReasons()).contains("R1_HIGH_AMOUNT");
+            var ticket = ticketService.createTicket(new CreateTicketRequest("quote-threshold","U-1001",
+                    "ORD-20261201-001","ITEM-001-A",1,"WRONG_ITEM",null,null,null,quote.amountCents()));
+            assertThat(ticket.status()).isEqualTo("PENDING_REVIEW");
+        } finally {
+            jdbcTemplate.update("DELETE FROM refund_rule");
+        }
+    }
+
     @Test
     void committedReplayDoesNotWaitForOrderWriteLock() throws Exception {
         var request = new CreateTicketRequest("replay-during-lock", "U-1001", "ORD-20261201-001",
@@ -119,6 +137,10 @@ class TicketIdempotencyAndConcurrencyTests {
                 statement.setString(1, request.orderId());
                 try (var rows = statement.executeQuery()) {
                     assertThat(rows.next()).isTrue();
+                    for (var outcome : runConcurrently(100, i -> ticketService.createTicket(request))) {
+                        assertThat(outcome.error()).isNull();
+                        assertThat(outcome.response().ticketId()).isEqualTo(original.ticketId());
+                    }
                     var replay = ticketService.createTicket(request);
                     assertThat(replay.idempotentReplay()).isTrue();
                     assertThat(replay.ticketId()).isEqualTo(original.ticketId());
@@ -134,7 +156,7 @@ class TicketIdempotencyAndConcurrencyTests {
     void shouldReplayExistingTicketWithoutDoubleReservingQuota() throws Exception {
         String body = """
                 {
-                  "requestId": "req-day5-replay-001",
+                  "requestId": "req-idempotency-replay-001",
                   "userId": "U-1001",
                   "orderId": "ORD-20261201-001",
                   "orderItemId": "ITEM-001-A",
@@ -167,7 +189,7 @@ class TicketIdempotencyAndConcurrencyTests {
 
         Long ticketCount = ticketMapper.selectCount(
                 new LambdaQueryWrapper<AftersalesTicketEntity>()
-                        .eq(AftersalesTicketEntity::getRequestId, "req-day5-replay-001"));
+                        .eq(AftersalesTicketEntity::getRequestId, "req-idempotency-replay-001"));
         OrderEntity order = orderMapper.selectById("ORD-20261201-001");
         OrderItemEntity item = orderItemMapper.selectById("ITEM-001-A");
 
@@ -180,7 +202,7 @@ class TicketIdempotencyAndConcurrencyTests {
     void shouldReturnConflictWhenSameRequestIdHasDifferentPayload() throws Exception {
         String originalBody = """
                 {
-                  "requestId": "req-day5-conflict-001",
+                  "requestId": "req-idempotency-conflict-001",
                   "userId": "U-1001",
                   "orderId": "ORD-20261201-001",
                   "orderItemId": "ITEM-001-A",
@@ -197,7 +219,7 @@ class TicketIdempotencyAndConcurrencyTests {
         // 同一个 requestId 但修改了数量（1 -> 2）
         String changedQtyBody = """
                 {
-                  "requestId": "req-day5-conflict-001",
+                  "requestId": "req-idempotency-conflict-001",
                   "userId": "U-1001",
                   "orderId": "ORD-20261201-001",
                   "orderItemId": "ITEM-001-A",
@@ -215,7 +237,7 @@ class TicketIdempotencyAndConcurrencyTests {
         // 同一个 requestId 但换成了别的订单
         String changedOrderBody = """
                 {
-                  "requestId": "req-day5-conflict-001",
+                  "requestId": "req-idempotency-conflict-001",
                   "userId": "U-1001",
                   "orderId": "ORD-20261203-003",
                   "orderItemId": "ITEM-003-A",
@@ -238,9 +260,9 @@ class TicketIdempotencyAndConcurrencyTests {
 
     @Test
     void shouldCreateOnlyOneTicketUnderConcurrentDuplicateSubmissions() throws Exception {
-        int threads = 8;
+        int threads = 100;
         CreateTicketRequest duplicateRequest = new CreateTicketRequest(
-                "req-day5-conc-dup-001",
+                "req-idempotency-conc-dup-001",
                 "U-1001",
                 "ORD-20261201-001",
                 "ITEM-001-A",
@@ -275,7 +297,7 @@ class TicketIdempotencyAndConcurrencyTests {
     @Test
     void shouldHandleConcurrentSameRequestIdAcrossDifferentOrdersWithoutLeakingQuota() throws Exception {
         CreateTicketRequest reqOrder1 = new CreateTicketRequest(
-                "req-day5-conc-cross-001",
+                "req-idempotency-conc-cross-001",
                 "U-1001",
                 "ORD-20261201-001",
                 "ITEM-001-A",
@@ -283,7 +305,7 @@ class TicketIdempotencyAndConcurrencyTests {
                 "WRONG_ITEM",
                 "跨单同 requestId - 订单1");
         CreateTicketRequest reqOrder3 = new CreateTicketRequest(
-                "req-day5-conc-cross-001",
+                "req-idempotency-conc-cross-001",
                 "U-1001",
                 "ORD-20261203-003",
                 "ITEM-003-A",
@@ -315,10 +337,10 @@ class TicketIdempotencyAndConcurrencyTests {
 
     @Test
     void shouldNeverOverReserveQuotaUnderConcurrentDistinctRequests() throws Exception {
-        int threads = 8;
+        int threads = 100;
         // ITEM-001-A 只有 2 件可退（单价 6000 分），8 个不同 requestId 同时各退 1 件
         List<Outcome> outcomes = runConcurrently(threads, i -> ticketService.createTicket(new CreateTicketRequest(
-                "req-day5-race-" + i,
+                "req-idempotency-race-" + i,
                 "U-1001",
                 "ORD-20261201-001",
                 "ITEM-001-A",

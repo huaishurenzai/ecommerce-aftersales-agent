@@ -2,7 +2,7 @@ services:
   postgres:
     image: postgres:16
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
@@ -20,7 +20,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.service
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     env_file:
       - .env
     depends_on:
@@ -55,8 +55,9 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.app
+      target: toolkit
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     depends_on:
       - agent_service
     healthcheck:
@@ -74,9 +75,9 @@ services:
         - path: src/schema/
           action: sync+restart
           target: /app/schema/
-        - path: src/streamlit_app.py
+        - path: src/toolkit_demo.py
           action: sync+restart
-          target: /app/streamlit_app.py
+          target: /app/toolkit_demo.py
 
 volumes:
   postgres_data:

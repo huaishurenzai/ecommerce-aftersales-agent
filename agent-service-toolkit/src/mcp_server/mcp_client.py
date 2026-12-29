@@ -1,13 +1,4 @@
-"""第 8~9 天：售后 MCP Client（支持常驻 stdio 长会话复用）与工具结果分类器。
-
-性能优化重点：
-- 若每次 call_tool() 都临时拉起并销毁 Python MCP Server 子进程，在 Windows 下每次
-  CreateProcess + Python 解释器初始化 + 依赖导入 + MCP initialize 握手约耗时 5~6 秒；
-  一轮对话若连续调用 2 个工具就会卡顿 10~12 秒。
-- 本客户端通过后台独立事件循环线程（Windows 下固定使用支持子进程的 ProactorEventLoop）
-  维护**常驻 MCP stdio 会话（Session Pooling / Reuse）**：首次调用完成子进程启动与握手后，
-  后续工具调用直接走已就绪的内存管道复用 JSON-RPC 会话，单次工具调用耗时从 ~6000ms 降至 ~10ms。
-"""
+"""复用 MCP 标准输入输出会话，在独立事件循环中处理工具调用并归类结果。"""
 
 from __future__ import annotations
 

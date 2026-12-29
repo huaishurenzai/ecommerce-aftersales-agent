@@ -1,4 +1,4 @@
--- 第 18 天：标准初始化建表脚本（兼容 Docker /docker-entrypoint-initdb.d 与本机 MySQL 8）
+-- 初始化 MySQL 8 售后业务表。
 
 CREATE TABLE IF NOT EXISTS demo_record (
     id BIGINT NOT NULL PRIMARY KEY,
@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS order_items (
     product_name VARCHAR(200) NOT NULL,
     unit_price_cents BIGINT NOT NULL,
     quantity INT NOT NULL,
+    version INT NOT NULL DEFAULT 0,
     refunded_quantity INT NOT NULL DEFAULT 0,
     reserved_quantity INT NOT NULL DEFAULT 0,
     paid_amount_cents BIGINT NOT NULL,
@@ -32,7 +33,7 @@ CREATE TABLE IF NOT EXISTS order_items (
     reserved_amount_cents BIGINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX idx_order_items_order_id (order_id)
+    INDEX idx_item_order (order_id, order_item_id, sku_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS aftersales_tickets (
@@ -59,13 +60,47 @@ CREATE TABLE IF NOT EXISTS aftersales_tickets (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uk_tickets_request_id (request_id),
     INDEX idx_ticket_history (order_id, created_at, ticket_id),
-    INDEX idx_tickets_user_id (user_id)
+    INDEX idx_ticket_recent (user_id, status, created_at DESC, ticket_id DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS refund_outbox (
-    ticket_id VARCHAR(64) PRIMARY KEY,
-    state VARCHAR(16) NOT NULL DEFAULT 'READY',
-    failures INT NOT NULL DEFAULT 0,
-    next_send_ms BIGINT NOT NULL DEFAULT 0,
-    INDEX idx_refund_due (state, next_send_ms)
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    biz_id VARCHAR(64) NOT NULL UNIQUE,
+    payload VARCHAR(512) NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+    retry_count INT NOT NULL DEFAULT 0,
+    next_retry_time BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_refund_due (status, next_retry_time, biz_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS refund_approval (
+    request_id VARCHAR(128) PRIMARY KEY,
+    token_hash CHAR(64) NOT NULL,
+    user_id VARCHAR(64) NOT NULL,
+    order_id VARCHAR(64) NOT NULL,
+    item_id VARCHAR(64) NOT NULL,
+    quantity INT NOT NULL,
+    reason_code VARCHAR(32) NOT NULL,
+    amount BIGINT NOT NULL,
+    expires_ms BIGINT NOT NULL,
+    used_ms BIGINT NULL
+);
+
+CREATE TABLE IF NOT EXISTS refund_cancellation (
+    ticket_id VARCHAR(64) PRIMARY KEY,
+    operator_id VARCHAR(64) NOT NULL,
+    reason VARCHAR(500) NOT NULL,
+    amount BIGINT NOT NULL,
+    quantity INT NOT NULL,
+    failures INT NOT NULL,
+    cancelled_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS refund_rule (
+    id INT PRIMARY KEY,
+    window_days INT NOT NULL,
+    auto_cents BIGINT NOT NULL,
+    auto_days INT NOT NULL
+);

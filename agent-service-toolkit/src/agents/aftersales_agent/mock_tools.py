@@ -1,31 +1,36 @@
-"""Day 7 Mock 工具：基于第 2 天模拟订单数据返回固定结果。
-
-设计原则：
-1. 函数签名和返回字段尽量与第 3 天 Java REST API（以及第 8 天 MCP 工具）保持一致，
-   这样第 9 天把 Mock 工具替换成真实 MCP 工具时，上层状态机几乎不用改动。
-2. 每次调用都返回深拷贝，避免状态修改污染测试数据。
-"""
+"""提供与订单接口相同的查询字段，供离线对话测试使用。"""
 
 from __future__ import annotations
 
 import copy
 import json
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import tool
 
-# 定位仓库根目录下的 docs/day2-mock-orders.json
-_MOCK_DATA_PATH = (
-    Path(__file__).resolve().parents[4] / "docs" / "day2-mock-orders.json"
-)
-
 
 @lru_cache(maxsize=1)
 def _load_seed_data() -> dict[str, Any]:
-    with _MOCK_DATA_PATH.open("r", encoding="utf-8") as f:
-        return json.load(f)
+    data = json.loads(Path(__file__).with_name("sample_orders.json").read_text(encoding="utf-8"))
+    now = datetime.now(timezone(timedelta(hours=8))).replace(microsecond=0)
+    orders = list(data["orders"].values())
+    for order in orders:
+        order["deliveredAt"] = (now - timedelta(days=order.pop("deliveredDaysAgo"))).isoformat()
+        order["historicalTickets"] = [
+            ticket for ticket in data["tickets"] if ticket["orderId"] == order["orderId"]
+        ]
+        for row in (order, *order["items"]):
+            row["availableAmountCents"] = (
+                row["paidAmountCents"] - row["refundedAmountCents"] - row["reservedAmountCents"]
+            )
+        for item in order["items"]:
+            item["availableQuantity"] = (
+                item["quantity"] - item["refundedQuantity"] - item["reservedQuantity"]
+            )
+    return {"rules": data["rules"], "orders": orders}
 
 
 def mock_list_user_orders(user_id: str) -> dict[str, Any]:

@@ -26,11 +26,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest
+@SpringBootTest(properties = "refund.approval.required=false")
 @AutoConfigureMockMvc
 @ExtendWith(OutputCaptureExtension.class)
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:aftersales_day12_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "spring.datasource.url=jdbc:h2:mem:aftersales_trace_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -74,8 +74,8 @@ class TicketPostCommitDelayAndTraceTests {
 
     @Test
     void shouldCommitBeforeDelayingResponseAndLogSameTraceId(CapturedOutput output) throws Exception {
-        String traceId = "trc-day12-demo-001";
-        String requestId = "req-day12-delay-001";
+        String traceId = "trc-trace-demo-001";
+        String requestId = "req-trace-delay-001";
         String body = """
                 {
                   "requestId": "%s",
@@ -84,7 +84,7 @@ class TicketPostCommitDelayAndTraceTests {
                   "orderItemId": "ITEM-001-C",
                   "quantity": 1,
                   "reasonCode": "WRONG_ITEM",
-                  "reasonDetail": "第12天提交后延迟测试"
+                  "reasonDetail": "提交后延迟响应测试"
                 }
                 """.formatted(requestId);
 

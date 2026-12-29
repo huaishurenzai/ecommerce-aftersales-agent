@@ -49,7 +49,7 @@ def mock_settings(mock_env):
 
 @pytest.fixture
 def mock_httpx():
-    """Patch httpx.stream and httpx.get to use our test client."""
+    """Route the synchronous HTTP client to the in-process API."""
 
     with TestClient(app) as client:
 
@@ -63,6 +63,7 @@ def mock_httpx():
             path = url.replace("http://0.0.0.0", "")
             return client.get(path, **kwargs)
 
-        with patch("httpx.stream", mock_stream):
-            with patch("httpx.get", mock_get):
-                yield
+        with patch("client.client.httpx.Client") as factory:
+            factory.return_value.stream.side_effect = mock_stream
+            factory.return_value.get.side_effect = mock_get
+            yield

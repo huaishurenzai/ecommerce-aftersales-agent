@@ -9,10 +9,10 @@ from agents.aftersales_agent.mcp_client import _resolve_mcp_client, classify_too
 class Ticket(BaseModel):
     model_config = ConfigDict(strict=True)
     ticketId: str = Field(pattern=r"^TKT-[a-zA-Z0-9-]{1,60}$")
-    status: Literal["PENDING_REVIEW", "REJECTED", "APPROVED", "REFUNDED"]
+    status: Literal["PENDING_REVIEW", "REJECTED", "APPROVED", "REFUNDED", "CANCELLED"]
     refundAmountCents: int = Field(gt=0)
     reviewReason: str | None = None
-    taskState: Literal["READY", "FAILED", "DONE"] | None = None
+    taskState: Literal["READY", "FAILED", "DONE", "CANCELLED"] | None = None
     failures: int = Field(ge=0)
 
 
@@ -52,6 +52,8 @@ def explain(t):
         reasons = [REASONS[r] for r in (t.reviewReason or "").split(",") if r in REASONS]
         detail = "、".join(reasons) or "申请正在等待人工审核"
         return "REVIEW", f"{detail}。金额已预占，请等待审核结果。"
+    if t.status == "CANCELLED" and t.taskState == "CANCELLED":
+        return "CANCELLED", "失败的退款已由人工取消，预占金额和件数已释放。"
     if t.status == "REJECTED" and not t.taskState:
         return "REJECTED", "审核未通过，预占已释放。请联系售后核实拒绝原因。"
     if t.status == "REFUNDED" and t.taskState in (None, "DONE"):

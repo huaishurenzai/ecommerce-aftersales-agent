@@ -1,10 +1,33 @@
 services:
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["refund_redis:/data"]
+  rabbitmq:
+    image: rabbitmq:4.1-alpine
+    hostname: refund-rabbit
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: refund
+      RABBITMQ_DEFAULT_PASS: ${REFUND_MQ_PASSWORD:?请在 .env 设置 REFUND_MQ_PASSWORD}
+    volumes: ["refund_rabbit:/var/lib/rabbitmq"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
   mysql:
     image: mysql:8.0.33
     container_name: aftersales-mysql
     restart: unless-stopped
     ports:
-      - "${MYSQL_HOST_PORT:-3307}:3306"
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3307}:3306"
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先在 .env 中设置 MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: ${AFTERSALES_DB_NAME:-aftersales}
@@ -33,11 +56,21 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     ports:
-      - "${AFTERSALES_PORT:-8081}:8081"
+      - "127.0.0.1:${AFTERSALES_PORT:-8081}:8081"
     environment:
       SERVER_ADDRESS: 0.0.0.0
       AFTERSALES_PORT: 8081
+      REFUND_ASYNC_REDIS_URI: redis://redis:6379
+      REFUND_TRAFFIC_ENABLED: "true"
+      REFUND_ASYNC_ENABLED: "true"
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_USERNAME: refund
+      SPRING_RABBITMQ_PASSWORD: ${REFUND_MQ_PASSWORD}
+      REFUND_APPROVAL_USERS: "${REFUND_APPROVAL_USERS:-}"
+      REFUND_APPROVAL_OPERATORS: "${REFUND_APPROVAL_OPERATORS:-}"
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
       AFTERSALES_DB_URL: jdbc:mysql://mysql:3306/${AFTERSALES_DB_NAME:-aftersales}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
       AFTERSALES_DB_USER: ${AFTERSALES_DB_USER:-aftersales}
@@ -54,21 +87,50 @@ services:
     depends_on:
       - aftersales-service
     ports:
-      - "${AGENT_PORT:-8080}:8080"
+      - "127.0.0.1:${AGENT_PORT:-8080}:8080"
+    volumes: ["./.local/rag:/models/rag:ro"]
     environment:
       HOST: 0.0.0.0
       PORT: 8080
       AFTERSALES_JAVA_BASE_URL: http://aftersales-service:8081
       AFTERSALES_HTTP_TIMEOUT_SECONDS: ${AFTERSALES_HTTP_TIMEOUT_SECONDS:-5.0}
-      SQLITE_DB_PATH: /data/agent.sqlite
+      REFUND_REDIS_URL: redis://redis:6379
+      POLICY_MODEL_DIR: /models/rag
+      POLICY_RETRIEVAL: ${POLICY_RETRIEVAL:-auto}
       COMPATIBLE_MODEL: ${COMPATIBLE_MODEL:-qwen2.5-0.5b-instruct}
       COMPATIBLE_API_KEY: ${COMPATIBLE_API_KEY:-local}
       COMPATIBLE_BASE_URL: ${COMPATIBLE_BASE_URL:-http://host.docker.internal:8090/v1}
       TZ: Asia/Shanghai
-    volumes:
-      - agent_data:/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  refund-api:
+    build:
+      context: ./agent-service-toolkit
+      dockerfile: docker/Dockerfile.service
+    command: ["python", "run_refund_api.py"]
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      aftersales-service:
+        condition: service_started
+    volumes: ["./.local/rag:/models/rag:ro"]
+    environment:
+      REFUND_ACCOUNTS: "${REFUND_ACCOUNTS:?请为退款账号配置访问密钥}"
+      REFUND_HOST: 0.0.0.0
+      REFUND_WORKERS: "2"
+      REFUND_REDIS_URL: redis://redis:6379
+      POLICY_MODEL_DIR: /models/rag
+      POLICY_RETRIEVAL: ${POLICY_RETRIEVAL:-auto}
+      AFTERSALES_JAVA_BASE_URL: http://aftersales-service:8081
+      COMPATIBLE_MODEL: ${COMPATIBLE_MODEL:-qwen2.5-0.5b-instruct}
+      COMPATIBLE_API_KEY: ${COMPATIBLE_API_KEY:-local}
+      COMPATIBLE_BASE_URL: ${COMPATIBLE_BASE_URL:-http://host.docker.internal:8090/v1}
+      REFUND_MODEL: openai-compatible
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports: ["127.0.0.1:8091:8091"]
 
   streamlit-app:
     build:
@@ -77,13 +139,16 @@ services:
     container_name: aftersales-ui
     restart: unless-stopped
     depends_on:
-      - agent-service
+      - refund-api
+      - aftersales-service
     ports:
-      - "${STREAMLIT_PORT:-8501}:8501"
+      - "127.0.0.1:${STREAMLIT_PORT:-8501}:8501"
     environment:
-      AGENT_URL: http://agent-service:8080
+      REFUND_API_URL: http://refund-api:8091
+      AFTERSALES_JAVA_BASE_URL: http://aftersales-service:8081
       TZ: Asia/Shanghai
 
 volumes:
   mysql_data:
-  agent_data:
+  refund_redis:
+  refund_rabbit:

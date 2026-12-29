@@ -13,6 +13,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 class RefundOutbox {
     record Job(String id, int failures) {}
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.context.ApplicationEventPublisher events;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final boolean enabled;
@@ -22,13 +24,17 @@ class RefundOutbox {
         this.db = db;
         // 消费者在等待订单锁后需要读取最新的工单与明细。
         this.tx = new TransactionTemplate(tx.getTransactionManager());
+        this.tx.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
         this.tx.setIsolationLevel(TransactionTemplate.ISOLATION_READ_COMMITTED);
         this.enabled = enabled;
     }
 
     void recordApproval(AftersalesTicketEntity ticket) {
         if (enabled && TicketStatus.APPROVED.name().equals(ticket.getStatus())) {
-            db.update("INSERT INTO refund_outbox(ticket_id) VALUES (?)", ticket.getTicketId());
+            String id = ticket.getTicketId();
+            db.update("INSERT INTO refund_outbox(biz_id,payload,next_retry_time) VALUES (?,?,?)",
+                    id, "{\"ticket\":\"" + id + "\"}", System.currentTimeMillis()+LEASE_MS);
+            events.publishEvent(new Job(id, 0));
         }
     }
 
@@ -37,11 +43,11 @@ class RefundOutbox {
     List<Job> due(long now) {
         return tx.execute(status -> {
             List<Job> jobs = db.query("""
-                SELECT ticket_id, failures FROM refund_outbox
-                WHERE state='READY' AND next_send_ms<=? ORDER BY next_send_ms, ticket_id LIMIT 50 FOR UPDATE SKIP LOCKED
+                SELECT biz_id, retry_count FROM refund_outbox
+                WHERE status IN ('PENDING','SENT') AND next_retry_time<=? ORDER BY next_retry_time, biz_id LIMIT 50 FOR UPDATE SKIP LOCKED
                 """, (rs, i) -> new Job(rs.getString(1), rs.getInt(2)), now);
             if (!jobs.isEmpty()) {
-                db.batchUpdate("UPDATE refund_outbox SET next_send_ms=? WHERE ticket_id=?",
+                db.batchUpdate("UPDATE refund_outbox SET next_retry_time=? WHERE biz_id=?",
                         jobs, 50, (ps, job) -> {
                             ps.setLong(1, now + LEASE_MS);
                             ps.setString(2, job.id());
@@ -51,34 +57,38 @@ class RefundOutbox {
         });
     }
 
-    // Redis 丢失消息时，尚未完成的任务到期后重新投递。
-    void sent(Job job, long now) {
+    // 定时任务直接处理到期的数据库记录。
+    void sent(Job job) {
+        tx.executeWithoutResult(status ->
         db.update("""
-                UPDATE refund_outbox SET next_send_ms=?
-                WHERE ticket_id=? AND state='READY' AND failures=? AND next_send_ms=?
-                """, now + 60000, job.id(), job.failures(), now + LEASE_MS);
+                UPDATE refund_outbox SET status='SENT', next_retry_time=?
+                WHERE biz_id=? AND status IN ('PENDING','SENT') AND retry_count=?
+                """, System.currentTimeMillis()+30000, job.id(), job.failures()));
     }
 
     void consume(Job job, BiConsumer<String, String> refund) {
         tx.executeWithoutResult(status -> {
             var rows = db.queryForList("""
-                    SELECT failures FROM refund_outbox
-                    WHERE ticket_id=? AND state='READY' FOR UPDATE
+                    SELECT retry_count FROM refund_outbox
+                    WHERE biz_id=? AND status IN ('PENDING','SENT') FOR UPDATE
                     """, Integer.class, job.id());
             if (rows.isEmpty() || rows.get(0) != job.failures()) return;
             String orderId = db.queryForObject("SELECT order_id FROM aftersales_tickets WHERE ticket_id=?",
                     String.class, job.id());
             refund.accept(job.id(), orderId);
-            db.update("UPDATE refund_outbox SET state='DONE' WHERE ticket_id=?", job.id());
+            db.update("UPDATE refund_outbox SET status='DONE' WHERE biz_id=?", job.id());
         });
     }
 
-    void failed(Job job) {
+    void failed(Job job, RuntimeException failure) {
+        boolean temporary = failure instanceof org.springframework.dao.TransientDataAccessException
+                || failure instanceof org.springframework.dao.DataAccessResourceFailureException
+                || failure instanceof org.springframework.transaction.CannotCreateTransactionException;
         int count = job.failures() + 1;
         db.update("""
-                UPDATE refund_outbox SET failures=?, state=?, next_send_ms=?
-                WHERE ticket_id=? AND state='READY' AND failures=?
-                """, count, count >= 3 ? "FAILED" : "READY",
-                System.currentTimeMillis() + 1000L * count, job.id(), job.failures());
+                UPDATE refund_outbox SET retry_count=?, status=?, next_retry_time=?
+                WHERE biz_id=? AND status IN ('PENDING','SENT') AND retry_count=?
+                """, count, !temporary && count >= 3 ? "DEAD" : "PENDING",
+                System.currentTimeMillis() + (1000L << Math.min(8, count - 1)), job.id(), job.failures());
     }
 }

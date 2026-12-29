@@ -25,17 +25,20 @@ public class OrderController {
         this.diagnosis = diagnosis;
     }
 
+    @io.github.aftersales.service.service.RateLimit
     @GetMapping("/{orderId}/refund-diagnosis")
     public RefundDiagnosisService.Snapshot diagnose(@PathVariable("orderId") String orderId,
                                                      @RequestParam("userId") String userId) {
         return diagnosis.get(userId, orderId);
     }
 
+    @io.github.aftersales.service.service.RateLimit
     @GetMapping
     public List<OrderSummaryResponse> listUserOrders(@RequestParam("userId") String userId) {
         return orderQueryService.listUserOrders(userId);
     }
 
+    @io.github.aftersales.service.service.RateLimit
     @GetMapping("/{orderId}")
     public OrderDetailResponse getOrderDetail(
             @PathVariable("orderId") String orderId,
@@ -43,6 +46,7 @@ public class OrderController {
         return orderQueryService.getOrderDetail(orderId, userId);
     }
 
+    @io.github.aftersales.service.service.RateLimit
     @GetMapping("/{orderId}/refund-history")
     public RefundHistoryResponse getRefundHistory(
             @PathVariable("orderId") String orderId,

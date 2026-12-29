@@ -51,7 +51,12 @@ class OrderAndRuleApiTests {
     @BeforeEach
     void setUp() {
         OrderQueryService orderQueryService = new OrderQueryService(orderMapper, orderItemMapper, ticketMapper, new io.github.aftersales.service.service.RefundTraffic(false, null, 30));
-        RuleQueryService ruleQueryService = new RuleQueryService(new PartialRefundRuleProperties());
+        var db = new org.springframework.jdbc.core.JdbcTemplate(
+                new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                        "jdbc:h2:mem:thresholds;MODE=MySQL;DB_CLOSE_DELAY=-1","sa",""));
+        db.execute("CREATE TABLE IF NOT EXISTS refund_rule(id INT PRIMARY KEY,window_days INT,auto_cents BIGINT,auto_days INT)");
+        RuleQueryService ruleQueryService = new RuleQueryService(new PartialRefundRuleProperties(),
+                new io.github.aftersales.service.service.RefundTraffic(false,null,30),db);
         mockMvc = MockMvcBuilders
                 .standaloneSetup(new OrderController(orderQueryService, diagnosis), new RuleController(ruleQueryService))
                 .setControllerAdvice(new GlobalExceptionHandler())

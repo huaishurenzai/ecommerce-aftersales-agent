@@ -4,7 +4,7 @@ Covers only what a real checkpointer can't be made to do on demand: the row and 
 caps (which need more checkpoints than it's worth seeding), a checkpointer that returns
 rows the filter should have excluded, a missing timestamp, and a failing query. Behaviour
 a real database does exercise - filtering, ordering, titles, limits, subgraph threads -
-is tested against SQLite in test_threads_sqlite.py instead of against this fake.
+is tested against Redis in test_threads_redis.py instead of against this fake.
 """
 
 from unittest.mock import AsyncMock, patch

@@ -33,10 +33,10 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest
+@SpringBootTest(properties = "refund.approval.required=false")
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:aftersales_day4_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "spring.datasource.url=jdbc:h2:mem:aftersales_api_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -108,7 +108,7 @@ class TicketApiAndTransactionTests {
     void shouldCreateAutoApprovedTicketAndReserveQuotaAndSupportByRequestLookup() throws Exception {
         String body = """
                 {
-                  "requestId": "req-day4-auto-001",
+                  "requestId": "req-api-auto-001",
                   "userId": "U-1001",
                   "orderId": "ORD-20261201-001",
                   "orderItemId": "ITEM-001-A",
@@ -120,15 +120,15 @@ class TicketApiAndTransactionTests {
 
         mockMvc.perform(post("/api/tickets")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .header("X-Trace-Id", "trc-day4-001")
+                        .header("X-Trace-Id", "trc-api-001")
                         .content(body))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.requestId").value("req-day4-auto-001"))
+                .andExpect(jsonPath("$.requestId").value("req-api-auto-001"))
                 .andExpect(jsonPath("$.refundAmountCents").value(6000))
                 .andExpect(jsonPath("$.status").value("APPROVED"))
                 .andExpect(jsonPath("$.reviewRequired").value(false))
                 .andExpect(jsonPath("$.idempotentReplay").value(false))
-                .andExpect(jsonPath("$.traceId").value("trc-day4-001"))
+                .andExpect(jsonPath("$.traceId").value("trc-api-001"))
                 .andExpect(jsonPath("$.orderQuotaSnapshot.reservedAmountCents").value(6000))
                 .andExpect(jsonPath("$.orderQuotaSnapshot.availableAmountCents").value(15500));
 
@@ -142,9 +142,9 @@ class TicketApiAndTransactionTests {
         assertThat(item.availableQuantity()).isEqualTo(1);
 
         // 校验按 request_id 反查可命中同一工单
-        mockMvc.perform(get("/api/tickets/by-request/req-day4-auto-001"))
+        mockMvc.perform(get("/api/tickets/by-request/req-api-auto-001"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.requestId").value("req-day4-auto-001"))
+                .andExpect(jsonPath("$.requestId").value("req-api-auto-001"))
                 .andExpect(jsonPath("$.refundAmountCents").value(6000))
                 .andExpect(jsonPath("$.status").value("APPROVED"));
     }
@@ -153,7 +153,7 @@ class TicketApiAndTransactionTests {
     void shouldMarkHighAmountTicketAsPendingReview() throws Exception {
         String body = """
                 {
-                  "requestId": "req-day4-review-001",
+                  "requestId": "req-api-review-001",
                   "userId": "U-1001",
                   "orderId": "ORD-20261203-003",
                   "orderItemId": "ITEM-003-A",
@@ -179,7 +179,7 @@ class TicketApiAndTransactionTests {
     void shouldRejectOverQuotaRequestWithoutChangingQuotaOrTicketCount() throws Exception {
         String body = """
                 {
-                  "requestId": "req-day4-over-001",
+                  "requestId": "req-api-over-001",
                   "userId": "U-1001",
                   "orderId": "ORD-20261202-002",
                   "orderItemId": "ITEM-002-A",
@@ -206,7 +206,7 @@ class TicketApiAndTransactionTests {
         assertThat(item.availableQuantity()).isEqualTo(1);
 
         // 未新增工单，按 request_id 反查返回 404
-        mockMvc.perform(get("/api/tickets/by-request/req-day4-over-001"))
+        mockMvc.perform(get("/api/tickets/by-request/req-api-over-001"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("TICKET_NOT_FOUND"));
     }
@@ -219,7 +219,7 @@ class TicketApiAndTransactionTests {
                 .insert(any(AftersalesTicketEntity.class));
 
         CreateTicketRequest request = new CreateTicketRequest(
-                "req-day4-rollback-001",
+                "req-api-rollback-001",
                 "U-1001",
                 "ORD-20261201-001",
                 "ITEM-001-A",
@@ -243,7 +243,7 @@ class TicketApiAndTransactionTests {
         // 验证工单表中没有落库记录
         Long count = ticketMapper.selectCount(
                 new LambdaQueryWrapper<AftersalesTicketEntity>()
-                        .eq(AftersalesTicketEntity::getRequestId, "req-day4-rollback-001"));
+                        .eq(AftersalesTicketEntity::getRequestId, "req-api-rollback-001"));
         assertThat(count).isEqualTo(0L);
     }
 }

@@ -1,4 +1,4 @@
-"""Exercise authorization and stale confirmations using disposable SQLite checkpoints."""
+"""Exercise authorization and stale confirmations using disposable Redis checkpoints."""
 import asyncio
 import json
 import secrets
@@ -37,11 +37,21 @@ async def exercise_session(db, backend, keys, session, initial):
             return await call({"review_id": review}, status, user, True)
 
         if initial is None:
+            assert (await client.get("/orders")).status_code == 401
+            assert not backend.tool_trace
+            for owner, expected in [("U-1001", {A, B, "ORD-20261203-003"}),
+                                    ("U-2002", {"ORD-20261204-004"})]:
+                response = await client.get("/orders", headers=headers(owner))
+                assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+                assert response.json()["user_id"] == owner
+                assert {item["order"] for item in response.json()["orders"]} == expected
+                assert all(item["products"] for item in response.json()["orders"])
+            reads = len(backend.tool_trace)
             await call({"text": START}, 401, None)
             for field in ("user_id", "agent_config", "java_base_url", "request_id"):
                 denied = await call({"text": START, field: "U-1001"}, 422)
                 assert A not in str(denied)
-            assert not backend.tool_trace
+            assert len(backend.tool_trace) == reads
             draft = await msg(START)
             old = draft["review"]["review_id"]
             assert draft["review"]["amount_cents"] == 1500
@@ -62,8 +72,8 @@ async def exercise_session(db, backend, keys, session, initial):
             assert not backend.get_snapshot(A)["new_tickets"]
             return (await msg("继续申请"))["review"]["review_id"]
 
-        await submit(initial, 409)
         current = await msg("继续申请")
+        await submit(initial, 409)
         token = current["review"]["review_id"]
         assert current["review"]["quantity"] == 2
         real = backend.call_tool
@@ -84,6 +94,8 @@ async def exercise_session(db, backend, keys, session, initial):
                 release.set()
                 done = await task
         assert done["stage"] == "submitted"
+        assert done["ticket"]["order"] == A and done["ticket"]["quantity"] == 2
+        assert done["ticket"]["amount_cents"] == 3000 and done["ticket"]["id"]
         await submit(token, 409)
         tickets = backend.get_snapshot(A)["new_tickets"]
         assert len(tickets) == 1 and tickets[0]["quantity"] == 2
@@ -91,8 +103,9 @@ async def exercise_session(db, backend, keys, session, initial):
         return done
 
 
-async def recovery(db, keys):
-    backend = SandboxBackend(faults={"create_outcomes": ["TIMEOUT_AFTER_COMMIT"],
+async def recovery(db, keys, committed):
+    fault = "TIMEOUT_AFTER_COMMIT" if committed else "TIMEOUT_BEFORE_COMMIT"
+    backend = SandboxBackend(faults={"create_outcomes": [fault],
                                      "lookup_outcomes": ["TIMEOUT"]})
     app = api.create_app(database=db, backend=backend, accounts=keys)
     prefix = f"/sessions/{uuid4()}"
@@ -110,7 +123,12 @@ async def recovery(db, keys):
         unchanged = await post("/messages", {"text": "改成两件"})
         assert unchanged["review"]["quantity"] == 1
         result = await post("/confirm", {"review_id": unchanged["review"]["review_id"]})
-        assert result["stage"] == "submitted"
+        if committed:
+            assert result["stage"] == "submitted" and result["ticket"]["amount_cents"] == 1500
+        else:
+            assert result["review"]["action"] == "submit"
+            assert result["review"]["authorization"]["requestId"] == draft["review"]["authorization"]["requestId"]
+            assert not backend.get_snapshot(A)["new_tickets"]
         assert sum(r["tool"] == "create_aftersales_ticket" for r in backend.tool_trace) == 1
     scoped = api.ScopedTools(backend, "U-1001", "test")
     for name, args in (("create_aftersales_ticket", {}), ("get_order_detail", {"user_id": "U-2002"}),
@@ -128,10 +146,11 @@ async def main():
     session = uuid4()
     backend = SandboxBackend()
     with tempfile.TemporaryDirectory(dir=ROOT / ".local") as directory, patch.object(api.logger, "info") as log:
-        db = str(Path(directory) / "review.sqlite")
+        db = str(Path(directory) / "review.redis")
         stale = await exercise_session(db, backend, keys, session, None)
         await exercise_session(db, backend, keys, session, stale)
-        await recovery(db, keys)
+        await recovery(db, keys, committed=True)
+        await recovery(db, keys, committed=False)
         records = [json.loads(c.args[1]) for c in log.call_args_list if c.args[0] == "refund_event %s"]
         assert all(x not in str(records) for x in (*keys.values(), stale, START, A, B, "U-1001"))
         assert sum(r.get("decision") == "busy" for r in records) == 20

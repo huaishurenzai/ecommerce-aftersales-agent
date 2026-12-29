@@ -2,16 +2,16 @@ from contextlib import AbstractAsyncContextManager
 
 from langgraph.checkpoint.mongodb import MongoDBSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from refund_checkpoint import RedisSaver
 
 from core.settings import DatabaseType, settings
 from memory.mongodb import get_mongo_saver
 from memory.postgres import get_postgres_saver, get_postgres_store
-from memory.sqlite import get_sqlite_saver, get_sqlite_store
+from memory.store import get_memory_store
 
 
 def initialize_database() -> AbstractAsyncContextManager[
-    AsyncSqliteSaver | AsyncPostgresSaver | MongoDBSaver
+    RedisSaver | AsyncPostgresSaver | MongoDBSaver
 ]:
     """
     Initialize the appropriate database checkpointer based on configuration.
@@ -21,8 +21,8 @@ def initialize_database() -> AbstractAsyncContextManager[
         return get_postgres_saver()
     if settings.DATABASE_TYPE == DatabaseType.MONGO:
         return get_mongo_saver()
-    else:  # Default to SQLite
-        return get_sqlite_saver()
+    else:
+        return RedisSaver.from_conn_string("toolkit")
 
 
 def initialize_store():
@@ -33,8 +33,8 @@ def initialize_store():
     if settings.DATABASE_TYPE == DatabaseType.POSTGRES:
         return get_postgres_store()
     # TODO: Add Mongo store - https://pypi.org/project/langgraph-store-mongodb/
-    else:  # Default to SQLite
-        return get_sqlite_store()
+    else:
+        return get_memory_store()
 
 
 __all__ = ["initialize_database", "initialize_store"]

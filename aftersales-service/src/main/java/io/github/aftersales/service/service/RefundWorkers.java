@@ -1,130 +1,137 @@
 package io.github.aftersales.service.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rabbitmq.client.Channel;
 import io.github.aftersales.service.service.RefundOutbox.Job;
 import jakarta.annotation.PreDestroy;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.io.IOException;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageBuilder;
+import org.springframework.amqp.core.MessageDeliveryMode;
+import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.core.QueueBuilder;
+import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
+import org.springframework.context.annotation.Bean;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import redis.clients.jedis.JedisPooled;
-import redis.clients.jedis.StreamEntryID;
-import redis.clients.jedis.exceptions.JedisDataException;
-import redis.clients.jedis.params.XClaimParams;
-import redis.clients.jedis.params.XPendingParams;
-import redis.clients.jedis.params.XReadGroupParams;
-import redis.clients.jedis.resps.StreamEntry;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 @Component
 @ConditionalOnProperty(name = "refund.async.enabled", havingValue = "true")
 class RefundWorkers {
     private static final Logger log = LoggerFactory.getLogger(RefundWorkers.class);
-    static final String GROUP = "refund-workers";
     private final RefundOutbox outbox;
     private final TicketService tickets;
-    private final JedisPooled redis;
-    private final String stream;
-    private final int workers;
-    private final ScheduledExecutorService pool;
-    private volatile boolean ready;
+    private final RabbitTemplate rabbit;
+    private final ObjectMapper json;
+    private final String queue;
+    private final ThreadPoolExecutor publisher = new ThreadPoolExecutor(
+            1, 2, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(256),
+            (task, pool) -> log.warn("Refund publisher busy, scheduled processing remains active"));
 
-    RefundWorkers(RefundOutbox outbox, TicketService tickets,
-            @Value("${refund.async.redis-uri:redis://127.0.0.1:6379}") java.net.URI uri,
-            @Value("${refund.async.stream:aftersales:refund}") String stream,
+    RefundWorkers(RefundOutbox outbox, TicketService tickets, RabbitTemplate rabbit, ObjectMapper json,
+            @Value("${refund.async.queue:aftersales.refund}") String queue,
             @Value("${refund.async.workers:4}") int workers) {
         if (workers < 1 || workers > 32) throw new IllegalArgumentException("workers must be 1..32");
         this.outbox = outbox;
         this.tickets = tickets;
-        this.stream = stream;
-        this.workers = workers;
-        this.redis = new JedisPooled(uri);
-        this.pool = Executors.newScheduledThreadPool(workers + 1);
+        this.rabbit = rabbit;
+        this.json = json;
+        this.queue = queue;
     }
 
-    @EventListener(ApplicationReadyEvent.class)
-    void start() {
-        schedule(this::publish, 500);
-        for (int i = 0; i < workers; i++) {
-            String consumer = UUID.randomUUID().toString();
-            schedule(() -> poll(consumer), 200);
-        }
+    @Bean
+    Queue refundQueue() {
+        return QueueBuilder.durable(queue).quorum().deadLetterExchange("")
+                .deadLetterRoutingKey(queue + ".invalid").build();
     }
 
-    private void schedule(Runnable task, int delay) {
-        pool.scheduleWithFixedDelay(() -> {
-            try {
-                task.run();
-            } catch (RuntimeException ex) {
-                log.warn("Refund task will retry: {}", ex.toString());
-            }
-        }, 0, delay, TimeUnit.MILLISECONDS);
+    @Bean
+    Queue invalidRefundQueue() {
+        return QueueBuilder.durable(queue + ".invalid").quorum().build();
     }
 
-    void publish() {
-        if (!ready) {
-            try {
-                redis.xgroupCreate(stream, GROUP, new StreamEntryID("0-0"), true);
-            } catch (JedisDataException ex) {
-                if (!ex.getMessage().startsWith("BUSYGROUP")) throw ex;
-            }
-            ready = true;
-        }
-        long now = System.currentTimeMillis();
-        for (Job job : outbox.due(now)) {
-            redis.xadd(stream, StreamEntryID.NEW_ENTRY,
-                    Map.of("ticket", job.id(), "attempt", Integer.toString(job.failures())));
-            outbox.sent(job, now);
-        }
-        for (var pending : redis.xpending(stream, GROUP, new XPendingParams("-", "+", 50))) {
-            if (pending.getIdleTime() < 10000) continue;
-            for (var entry : redis.xclaim(stream, GROUP, "recovery", 10000,
-                    new XClaimParams(), pending.getID())) {
-                handle(entry);
-            }
-        }
+    @TransactionalEventListener
+    public void afterCommit(Job job) {
+        publisher.execute(() -> dispatch(job));
     }
 
-    void poll(String consumer) {
-        if (!ready) return;
+    private void dispatch(Job job) {
         try {
-            var batches = redis.xreadGroup(GROUP, consumer, new XReadGroupParams().count(8),
-                    Map.of(stream, StreamEntryID.UNRECEIVED_ENTRY));
-            if (batches != null) {
-                for (var batch : batches) batch.getValue().forEach(this::handle);
-            }
-        } catch (JedisDataException ex) {
-            if (ex.getMessage().startsWith("NOGROUP")) ready = false;
-            throw ex;
+            Message message = MessageBuilder.withBody(json.writeValueAsBytes(job))
+                    .setMessageId(job.id() + ":" + job.failures())
+                    .setContentType("application/json")
+                    .setDeliveryMode(MessageDeliveryMode.PERSISTENT).build();
+            CorrelationData receipt = new CorrelationData();
+            rabbit.send("", queue, message, receipt);
+            receipt.getFuture().orTimeout(4, TimeUnit.SECONDS).thenAcceptAsync(confirm -> {
+                if (confirm.isAck() && receipt.getReturned() == null) {
+                    outbox.sent(job);
+                } else {
+                    log.warn("Refund {} was not routed or confirmed", job.id());
+                }
+            }, publisher).exceptionally(error -> {
+                log.warn("Refund {} awaits scheduled processing", job.id(), error);
+                return null;
+            });
+        } catch (IOException | RuntimeException ex) {
+            log.warn("Refund {} awaits scheduled processing: {}", job.id(), ex.getMessage());
         }
     }
 
-    private void handle(StreamEntry entry) {
-        var fields = entry.getFields();
-        Job job = new Job(fields.get("ticket"), Integer.parseInt(fields.get("attempt")));
+    @Scheduled(fixedDelay = 500)
+    void recover() {
+        for (Job job : outbox.due(System.currentTimeMillis())) {
+            process(job);
+        }
+    }
+
+    @RabbitListener(queues = "${refund.async.queue:aftersales.refund}",
+            concurrency = "${refund.async.workers:4}", ackMode = "MANUAL")
+    public void receive(Message message, Channel channel) throws IOException {
+        long tag = message.getMessageProperties().getDeliveryTag();
+        Job job;
+        try {
+            var body = json.readTree(message.getBody());
+            if (!body.path("id").isTextual() || body.path("id").asText().isBlank()
+                    || !body.path("failures").isInt() || body.path("failures").intValue() < 0) {
+                channel.basicReject(tag, false);
+                return;
+            }
+            job = new Job(body.get("id").textValue(), body.get("failures").intValue());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+            channel.basicReject(tag, false);
+            return;
+        }
+        try {
+            process(job);
+        } catch (RuntimeException failure) {
+            channel.basicNack(tag, false, true);
+            throw failure;
+        }
+        channel.basicAck(tag, false);
+    }
+
+    private void process(Job job) {
         try {
             outbox.consume(job, tickets::refundFromOutbox);
         } catch (RuntimeException ex) {
-            outbox.failed(job);
+            outbox.failed(job, ex);
             log.error("Refund failed for ticket {} on attempt {}", job.id(), job.failures() + 1, ex);
         }
-        redis.xack(stream, GROUP, entry.getID());
-        redis.xdel(stream, entry.getID());
     }
 
     @PreDestroy
-    void close() throws InterruptedException {
-        pool.shutdownNow();
-        try {
-            pool.awaitTermination(5, TimeUnit.SECONDS);
-        } finally {
-            redis.close();
-        }
+    void close() {
+        publisher.shutdownNow();
     }
 }

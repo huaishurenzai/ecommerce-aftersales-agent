@@ -8,6 +8,11 @@ import java.time.LocalDateTime;
 @TableName("order_items")
 public class OrderItemEntity {
 
+    private int version;
+
+    public int getVersion() { return version; }
+    public void setVersion(int version) { this.version = version; }
+
     @TableId("order_item_id")
     private String orderItemId;
 

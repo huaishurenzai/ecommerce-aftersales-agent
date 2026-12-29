@@ -17,7 +17,7 @@ import pytest
 import pytest_asyncio
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from refund_checkpoint import RedisSaver
 from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.types import StreamWriter, interrupt
 
@@ -89,14 +89,14 @@ def build_custom_data_agent(checkpointer):
     return graph.compile(checkpointer=checkpointer)
 
 
-@pytest_asyncio.fixture(params=["memory", "sqlite"])
+@pytest_asyncio.fixture(params=["memory", "redis"])
 async def checkpointer(request, tmp_path):
     """Pending interrupts and accumulated messages both round-trip through the
     checkpointer, so the tests that depend on them run against a real DB as well."""
     if request.param == "memory":
         yield MemorySaver()
     else:
-        async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "checkpoints.db")) as saver:
+        async with RedisSaver.from_conn_string(str(tmp_path / "checkpoints.db")) as saver:
             yield saver
 
 

@@ -25,5 +25,6 @@ def pytest_collection_modifyitems(config, items):
 @pytest.fixture
 def mock_env():
     """Fixture to ensure environment is clean for each test."""
-    with patch.dict(os.environ, {}, clear=True):
+    home = {k: os.environ[k] for k in ("HOME", "USERPROFILE") if k in os.environ}
+    with patch.dict(os.environ, home, clear=True):
         yield

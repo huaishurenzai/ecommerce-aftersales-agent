@@ -1,4 +1,4 @@
-"""第 8 天：电商售后 MCP Server（基于官方 FastMCP + httpx 封装真实 Java REST API）。
+"""使用 FastMCP 和 httpx 将 Java 售后接口提供给 Agent。
 
 启动方式（stdio 传输，通常由 MCP Client 自动拉起子进程）：
     python src/mcp_server/aftersales_mcp_server.py
@@ -83,6 +83,7 @@ async def _request_java(
     json_body: dict[str, Any] | None = None,
     trace_id: str | None = None,
     timeout_seconds: float | None = None,
+    approval: str | None = None,
 ) -> dict[str, Any]:
     """统一调用 Java REST API，并将所有结果归类为标准信封结构。
 
@@ -100,6 +101,8 @@ async def _request_java(
     eff_timeout = timeout_seconds if timeout_seconds is not None else _get_timeout_seconds()
     url = f"{_get_base_url()}{path}"
     headers = {"X-Trace-Id": eff_trace_id}
+    if approval:
+        headers["X-Refund-Approval"] = approval
 
     logger.info(
         "[traceId=%s] MCP -> Java %s %s (timeout=%.2fs)",
@@ -227,6 +230,13 @@ async def list_user_orders(user_id: str, trace_id: str | None = None) -> dict[st
 
 
 @mcp.tool()
+async def get_aftersales_context(order_id: str, user_id: str, trace_id: str | None = None):
+    """查询订单、物流、退款记录、实时额度及售后期限。"""
+    return await _request_java("GET", f"/api/orders/{order_id}/context",
+                               params={"userId": user_id}, trace_id=trace_id)
+
+
+@mcp.tool()
 async def get_order_detail(
     order_id: str,
     user_id: str,
@@ -266,8 +276,10 @@ async def get_refund_diagnosis(order_id: str, user_id: str, trace_id: str | None
 
 
 @mcp.tool()
-async def get_partial_refund_rules(trace_id: str | None = None) -> dict[str, Any]:
+async def get_partial_refund_rules(trace_id: str | None = None, quote: dict[str, Any] | None = None) -> dict[str, Any]:
     """查询平台的部分退款业务规则（售后时效、自动通过金额上限、人工审核触发原因等）。"""
+    if quote is not None:
+        return await _request_java("GET", "/api/tickets/quote", params=quote, trace_id=trace_id)
     return await _request_java(
         "GET",
         "/api/rules/partial-refund",
@@ -284,6 +296,10 @@ async def create_aftersales_ticket(
     quantity: int,
     reason_code: str,
     reason_detail: str = "",
+    session_id: str | None = None,
+    checkpoint_id: str | None = None,
+    amount_cents: int | None = None,
+    approval: str | None = None,
     trace_id: str | None = None,
 ) -> dict[str, Any]:
     """创建部分退款售后工单（金额由 Java 后端权威计算，request_id 保证幂等）。"""
@@ -295,11 +311,13 @@ async def create_aftersales_ticket(
         "quantity": quantity,
         "reasonCode": reason_code,
         "reasonDetail": reason_detail,
+        "sessionId": session_id, "checkpointId": checkpoint_id, "amountCents": amount_cents,
     }
     return await _request_java(
         "POST",
         "/api/tickets",
         json_body=body,
+        approval=approval,
         trace_id=trace_id,
     )
 

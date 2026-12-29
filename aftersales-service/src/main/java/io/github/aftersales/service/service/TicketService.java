@@ -6,7 +6,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import io.github.aftersales.service.common.TimeFormatters;
 import io.github.aftersales.service.common.TraceIdFilter;
 import io.github.aftersales.service.config.DemoFaultProperties;
-import io.github.aftersales.service.config.PartialRefundRuleProperties;
+import io.github.aftersales.service.dto.PartialRefundRuleResponse;
 import io.github.aftersales.service.domain.entity.AftersalesTicketEntity;
 import io.github.aftersales.service.domain.entity.OrderEntity;
 import io.github.aftersales.service.domain.entity.OrderItemEntity;
@@ -51,36 +51,51 @@ public class TicketService {
     private static final ZoneId CHINA_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter TICKET_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd");
 
+    @org.springframework.beans.factory.annotation.Value("${refund.cas:false}")
+    private boolean cas;
+
     private final OrderMapper orderMapper;
     private final OrderItemMapper orderItemMapper;
     private final AftersalesTicketMapper ticketMapper;
-    private final PartialRefundRuleProperties ruleProperties;
+    private final RuleQueryService rules;
     private final DemoFaultProperties demoFaultProperties;
     private final TransactionTemplate transactionTemplate;
     private final RefundOutbox refunds;
     private final RefundTraffic traffic;
+    private final RefundApproval approvals;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
     public TicketService(
             OrderMapper orderMapper,
             OrderItemMapper orderItemMapper,
             AftersalesTicketMapper ticketMapper,
-            PartialRefundRuleProperties ruleProperties,
+            RuleQueryService rules,
             DemoFaultProperties demoFaultProperties,
             RefundOutbox refunds,
             RefundTraffic traffic,
+            RefundApproval approvals,
+            org.springframework.jdbc.core.JdbcTemplate db,
             TransactionTemplate transactionTemplate) {
         this.refunds = refunds;
         this.traffic = traffic;
+        this.approvals = approvals;
+        this.db = db;
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
         this.ticketMapper = ticketMapper;
-        this.ruleProperties = ruleProperties;
+        this.rules = rules;
         this.demoFaultProperties = demoFaultProperties;
-        this.transactionTemplate = transactionTemplate;
+        this.transactionTemplate = new TransactionTemplate(transactionTemplate.getTransactionManager());
+        this.transactionTemplate.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
     }
 
     public TicketResponse createTicket(CreateTicketRequest request) {
+        return createTicket(request, null);
+    }
+
+    public TicketResponse createTicket(CreateTicketRequest request, String approval) {
         validateCreateRequest(request);
+        approvals.requireSecret(approval);
 
         String requestId = request.requestId().trim();
         String userId = request.userId().trim();
@@ -100,24 +115,36 @@ public class TicketService {
         // 在建单事务之外读取已提交的请求。并发首次提交仍由事务内复查与唯一索引处理。
         AftersalesTicketEntity committed = findTicketByRequestId(requestId);
         if (committed != null) {
-            TicketResponse replay = handleExistingTicket(committed, requestHash, null);
+            approvals.checkReplay();
+            TicketResponse replay = replay(committed, requestHash, request.amountCents(), null);
             applyPostCommitDelay(replay);
             return replay;
         }
         traffic.admit(userId, requestId);
+        String owner = java.util.UUID.randomUUID().toString();
+        if (!traffic.claim(requestId, owner)) {
+            approvals.checkReplay();
+            for (int i=0; i<20; i++) {
+                java.util.concurrent.locks.LockSupport.parkNanos(25_000_000L);
+                var prior = findTicketByRequestId(requestId);
+                if (prior != null) return replay(prior, requestHash, request.amountCents(), null);
+            }
+            throw new ApiException(HttpStatus.CONFLICT, "REQUEST_PENDING", "申请处理中，请稍后查询");
+        }
         TicketResponse response;
         try {
-            response = transactionTemplate.execute(status -> createTicketInTransaction(
-                    requestId, userId, orderId, orderItemId, applyQuantity, reasonCode, reasonDetail, requestHash));
+            response = transactionTemplate.execute(status -> {
+                approvals.consume(request, approval);
+                return createTicketInTransaction(
+                    requestId, userId, orderId, orderItemId, applyQuantity, reasonCode, reasonDetail, requestHash, request.amountCents());
+            });
         } catch (DuplicateKeyException ex) {
-            // 触发唯一键冲突时，上面的事务已自动回滚（预占额度已撤销），此时在事务外重新查出已落库工单做幂等/冲突判定
-            log.info("DuplicateKeyException on create_ticket requestId={}, loading existing ticket for idempotency check",
-                    requestId);
-            AftersalesTicketEntity existingTicket = findTicketByRequestId(requestId);
-            if (existingTicket != null) {
-                return handleExistingTicket(existingTicket, requestHash, null);
-            }
-            throw ex;
+            approvals.checkReplay();
+            var existingTicket = findTicketByRequestId(requestId);
+            if (existingTicket == null) throw ex;
+            return replay(existingTicket, requestHash, request.amountCents(), null);
+        } finally {
+            traffic.release(requestId, owner);
         }
 
         if (response != null) {
@@ -158,25 +185,17 @@ public class TicketService {
         }
     }
 
-    private TicketResponse createTicketInTransaction(
-            String requestId,
-            String userId,
-            String orderId,
-            String orderItemId,
-            int applyQuantity,
-            String reasonCode,
-            String reasonDetail,
-            String requestHash) {
-        // 1. 按订单加排他行锁（FOR UPDATE），串行化同一订单的并发退款申请
-        //    注意：先加锁再查幂等记录，避免在 MySQL RR 隔离级别下提前开启 MVCC 快照读而看不到刚提交的同单工单
-        OrderEntity order = orderMapper.selectByIdForUpdate(orderId);
+    private record Checked(OrderItemEntity item, LocalDateTime now, long amount, long days, PartialRefundRuleResponse policy) {}
+    public record Quote(long amountCents, List<String> reviewReasons) {}
 
-        // 2. 幂等校验：按 requestId 查询是否已建单
-        AftersalesTicketEntity existingTicket = findTicketByRequestId(requestId);
-        if (existingTicket != null) {
-            return handleExistingTicket(existingTicket, requestHash, order);
-        }
+    @org.springframework.transaction.annotation.Transactional(readOnly=true)
+    public Quote quote(String userId, String orderId, String itemId, int quantity, String reason) {
+        var checked = checkQuota(orderMapper.selectById(orderId),userId,orderId,itemId,quantity,false);
+        return new Quote(checked.amount(), evaluateManualReviewReasons(checked.amount(),reason,checked.days(),checked.policy()));
+    }
 
+    private Checked checkQuota(OrderEntity order, String userId, String orderId, String orderItemId,
+                               int applyQuantity, boolean lock) {
         if (order == null) {
             throw new ApiException(
                     HttpStatus.NOT_FOUND,
@@ -192,8 +211,8 @@ public class TicketService {
                     Map.of("orderId", orderId, "userId", userId));
         }
 
-        // 2. 校验订单状态与售后时效窗口
-        if (!ruleProperties.getEligibleOrderStatuses().contains(order.getStatus())) {
+        var policy = rules.current();
+        if (!policy.eligibleOrderStatuses().contains(order.getStatus())) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
                     "ORDER_STATUS_NOT_ELIGIBLE",
@@ -201,24 +220,24 @@ public class TicketService {
                     Map.of(
                             "orderId", orderId,
                             "orderStatus", String.valueOf(order.getStatus()),
-                            "eligibleOrderStatuses", ruleProperties.getEligibleOrderStatuses()));
+                            "eligibleOrderStatuses", policy.eligibleOrderStatuses()));
         }
 
         LocalDateTime now = LocalDateTime.now(CHINA_ZONE);
         long daysSinceDelivered = calculateDaysSinceDelivered(order.getDeliveredAt(), now);
-        if (order.getDeliveredAt() == null || daysSinceDelivered > ruleProperties.getAftersalesWindowDays()) {
+        if (order.getDeliveredAt() == null || daysSinceDelivered > policy.aftersalesWindowDays()) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
                     "AFTERSALES_WINDOW_EXPIRED",
-                    "已超过 " + ruleProperties.getAftersalesWindowDays() + " 天售后申请时效",
+                    "已超过 " + policy.aftersalesWindowDays() + " 天售后申请时效",
                     Map.of(
                             "orderId", orderId,
                             "daysSinceDelivered", daysSinceDelivered,
-                            "aftersalesWindowDays", ruleProperties.getAftersalesWindowDays()));
+                            "aftersalesWindowDays", policy.aftersalesWindowDays()));
         }
 
         // 3. 校验商品明细归属与可退数量
-        OrderItemEntity item = orderItemMapper.selectById(orderItemId);
+        OrderItemEntity item = !lock ? orderItemMapper.selectById(orderItemId) : orderItemMapper.lockItem(orderItemId);
         if (item == null || !Objects.equals(item.getOrderId(), orderId)) {
             throw new ApiException(
                     HttpStatus.BAD_REQUEST,
@@ -228,7 +247,7 @@ public class TicketService {
         }
 
         int availableQuantity = item.availableQuantity();
-        if (applyQuantity > availableQuantity) {
+        if (applyQuantity < 1 || applyQuantity > availableQuantity) {
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("orderId", orderId);
             details.put("orderItemId", orderItemId);
@@ -259,9 +278,39 @@ public class TicketService {
                     details);
         }
 
+        return new Checked(item, now, computedAmountCents, daysSinceDelivered, policy);
+    }
+
+    private TicketResponse createTicketInTransaction(
+            String requestId,
+            String userId,
+            String orderId,
+            String orderItemId,
+            int applyQuantity,
+            String reasonCode,
+            String reasonDetail,
+            String requestHash, Long expectedAmount) {
+        // 1. 按订单加排他行锁（FOR UPDATE），串行化同一订单的并发退款申请
+        //    注意：先加锁再查幂等记录，避免在 MySQL RR 隔离级别下提前开启 MVCC 快照读而看不到刚提交的同单工单
+        OrderEntity order = cas ? orderMapper.selectById(orderId) : orderMapper.selectByIdForUpdate(orderId);
+
+        // 2. 幂等校验：按 requestId 查询是否已建单
+        AftersalesTicketEntity existingTicket = findTicketByRequestId(requestId);
+        if (existingTicket != null) {
+            return replay(existingTicket, requestHash, expectedAmount, order);
+        }
+
+        var checked = checkQuota(order,userId,orderId,orderItemId,applyQuantity,!cas);
+        var item = checked.item();
+        var now = checked.now();
+        long computedAmountCents = checked.amount();
+        long daysSinceDelivered = checked.days();
+        if (expectedAmount != null && expectedAmount != computedAmountCents)
+            throw new ApiException(HttpStatus.CONFLICT, "AMOUNT_CHANGED", "申请金额已变化");
+
         // 5. 判定自动通过还是进入人工审核
         List<String> reviewReasons = evaluateManualReviewReasons(
-                computedAmountCents, reasonCode, daysSinceDelivered);
+                computedAmountCents, reasonCode, daysSinceDelivered, checked.policy());
         boolean reviewRequired = !reviewReasons.isEmpty();
         String ticketStatus = reviewRequired
                 ? TicketStatus.PENDING_REVIEW.name()
@@ -271,10 +320,28 @@ public class TicketService {
         // 6. 同一事务内更新两级预占额度（明细级 + 订单级）
         item.setReservedQuantity(safeInt(item.getReservedQuantity()) + applyQuantity);
         item.setReservedAmountCents(safeLong(item.getReservedAmountCents()) + computedAmountCents);
-        orderItemMapper.updateById(item);
-
         order.setReservedAmountCents(safeLong(order.getReservedAmountCents()) + computedAmountCents);
-        orderMapper.updateById(order);
+        if (cas) {
+            int changed = db.update("""
+                    UPDATE orders SET reserved_amount_cents=reserved_amount_cents+?
+                    WHERE order_id=? AND user_id=? AND status=? AND delivered_at=?
+                    AND paid_amount_cents-refunded_amount_cents-reserved_amount_cents>=?
+                    """, computedAmountCents,orderId,userId,order.getStatus(),order.getDeliveredAt(),computedAmountCents);
+            if (changed != 1 || db.update("""
+                    UPDATE order_items SET reserved_quantity=reserved_quantity+?,
+                      reserved_amount_cents=reserved_amount_cents+?,version=version+1
+                    WHERE order_item_id=? AND order_id=? AND version=?
+                    AND quantity-refunded_quantity-reserved_quantity>=?
+                    AND paid_amount_cents-refunded_amount_cents-reserved_amount_cents>=?
+                    """,applyQuantity,computedAmountCents,orderItemId,orderId,item.getVersion(),
+                    applyQuantity,computedAmountCents) != 1)
+                throw new ApiException(HttpStatus.CONFLICT,"VERSION_CONFLICT","可退额度已变化，请重新核对");
+        } else {
+            item.setVersion(item.getVersion()+1);
+            orderItemMapper.updateById(item);
+            orderMapper.updateById(order);
+        }
+        traffic.invalidateAfterCommit(orderId);
 
         // 7. 同一事务内写入售后工单（若此处抛异常，上面的预占更新会自动回滚）
         AftersalesTicketEntity ticket = new AftersalesTicketEntity();
@@ -370,6 +437,42 @@ public class TicketService {
         return transactionTemplate.execute(status -> reviewTicketInTransaction(
                 trimmedTicketId, initialTicket.getOrderId(), decision, reviewer, comment,
                 request.version() == null ? initialTicket.getVersion() : request.version()));
+    }
+
+    @org.springframework.transaction.annotation.Transactional(
+            isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public TicketResponse cancelFailed(String ticketId, String operator, String reason) {
+        requireText(reason, "reason");
+        if (reason.length() > 500) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REASON", "取消原因过长", Map.of());
+        }
+        var failures = db.queryForList("""
+                SELECT retry_count FROM refund_outbox WHERE biz_id=? AND status='DEAD' FOR UPDATE
+                """, Integer.class, ticketId);
+        if (failures.size() != 1) throw cancellationConflict();
+        String orderId = db.queryForObject("SELECT order_id FROM aftersales_tickets WHERE ticket_id=?",
+                String.class, ticketId);
+        OrderEntity order = orderMapper.selectByIdForUpdate(orderId);
+        AftersalesTicketEntity ticket = ticketMapper.selectById(ticketId);
+        if (order == null || ticket == null || !"APPROVED".equals(ticket.getStatus())
+                || ticket.getRefundedAt() != null) throw cancellationConflict();
+        releaseReservedQuota(order, ticket);
+        ticket.setStatus(TicketStatus.CANCELLED.name());
+        ticket.setVersion(ticket.getVersion()+1);
+        ticket.setUpdatedAt(LocalDateTime.now(CHINA_ZONE));
+        if (ticketMapper.updateById(ticket) != 1 || db.update("""
+                UPDATE refund_outbox SET status='CANCELLED' WHERE biz_id=? AND status='DEAD'
+                """, ticketId) != 1) throw cancellationConflict();
+        db.update("""
+                INSERT INTO refund_cancellation(ticket_id,operator_id,reason,amount,quantity,failures)
+                VALUES(?,?,?,?,?,?)
+                """, ticketId, operator, reason.trim(), ticket.getRefundAmountCents(),
+                ticket.getQuantity(), failures.get(0));
+        return toTicketResponse(ticket, order, false);
+    }
+
+    private ApiException cancellationConflict() {
+        return new ApiException(HttpStatus.CONFLICT, "NOT_CANCELLABLE", "仅可取消执行失败且未记账的退款", Map.of());
     }
 
     public TicketResponse simulateRefund(String ticketId) {
@@ -518,10 +621,12 @@ public class TicketService {
 
         item.setReservedQuantity(nextItemReservedQty);
         item.setReservedAmountCents(nextItemReservedAmt);
+        item.setVersion(item.getVersion()+1);
         orderItemMapper.updateById(item);
 
         order.setReservedAmountCents(nextOrderReservedAmt);
         orderMapper.updateById(order);
+        traffic.invalidateAfterCommit(order.getOrderId());
     }
 
     private void convertReservedToRefundedQuota(OrderEntity order, AftersalesTicketEntity ticket) {
@@ -544,11 +649,13 @@ public class TicketService {
         item.setRefundedQuantity(safeInt(item.getRefundedQuantity()) + qty);
         item.setReservedAmountCents(nextItemReservedAmt);
         item.setRefundedAmountCents(safeLong(item.getRefundedAmountCents()) + amount);
+        item.setVersion(item.getVersion()+1);
         orderItemMapper.updateById(item);
 
         order.setReservedAmountCents(nextOrderReservedAmt);
         order.setRefundedAmountCents(safeLong(order.getRefundedAmountCents()) + amount);
         orderMapper.updateById(order);
+        traffic.invalidateAfterCommit(order.getOrderId());
     }
 
     private ReviewDecision validateReviewRequest(ReviewTicketRequest request) {
@@ -575,6 +682,12 @@ public class TicketService {
         return ticketMapper.selectOne(
                 new LambdaQueryWrapper<AftersalesTicketEntity>()
                         .eq(AftersalesTicketEntity::getRequestId, requestId));
+    }
+
+    private TicketResponse replay(AftersalesTicketEntity ticket, String hash, Long expected, OrderEntity order) {
+        if (expected != null && !expected.equals(ticket.getRefundAmountCents()))
+            throw new ApiException(HttpStatus.CONFLICT, "AMOUNT_CHANGED", "申请金额已变化");
+        return handleExistingTicket(ticket, hash, order);
     }
 
     private TicketResponse handleExistingTicket(
@@ -659,15 +772,15 @@ public class TicketService {
     private List<String> evaluateManualReviewReasons(
             long computedAmountCents,
             String reasonCode,
-            long daysSinceDelivered) {
+            long daysSinceDelivered, PartialRefundRuleResponse policy) {
         List<String> reasons = new ArrayList<>();
-        if (computedAmountCents > ruleProperties.getAutoApproveMaxAmountCents()) {
+        if (computedAmountCents > policy.autoApproveMaxAmountCents()) {
             reasons.add("R1_HIGH_AMOUNT");
         }
-        if (ruleProperties.getManualReviewReasonCodes().contains(reasonCode)) {
+        if (policy.manualReviewReasonCodes().contains(reasonCode)) {
             reasons.add("R2_SENSITIVE_REASON");
         }
-        if (daysSinceDelivered > ruleProperties.getAutoApproveMaxDaysSinceDelivered()) {
+        if (daysSinceDelivered > policy.autoApproveMaxDaysSinceDelivered()) {
             reasons.add("R3_EXTENDED_WINDOW");
         }
         return reasons;

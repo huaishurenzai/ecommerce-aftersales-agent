@@ -1,4 +1,4 @@
-"""第 7 天验收测试：售后 Agent 多轮状态记忆、商品歧义追问与确认状态保存。"""
+"""验证多轮申请、商品澄清、可退额度和用户确认。"""
 
 import asyncio
 from langchain_core.messages import HumanMessage
@@ -22,7 +22,7 @@ from agents.agents import get_agent, get_all_agent_info
 
 
 def _make_graph():
-    # 使用 LangGraph Checkpointer 模拟与 FastAPI SQLite 相同的跨轮状态持久化
+    # 在内存中保存多轮对话的检查点
     return build_aftersales_graph().compile(checkpointer=MemorySaver())
 
 

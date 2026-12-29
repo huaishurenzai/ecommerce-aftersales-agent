@@ -1,645 +1,339 @@
-import asyncio
-import os
-import urllib.parse
-import uuid
-from collections.abc import AsyncGenerator
+"""买家自助退款与进度查询。"""
+
+import time
+from base64 import b64encode
+from dataclasses import dataclass, field
+from html import escape
+from pathlib import Path
 
 import streamlit as st
-from dotenv import load_dotenv
-from pydantic import ValidationError
 
-from client import AgentClient, AgentClientError
-from schema import ChatHistory, ChatMessage, UserThreads
-from schema.task_data import TaskData, TaskDataStatus
-from voice import VoiceManager
+from refund_portal import PortalError, RefundSession, Review, Ticket, Turn
 
-# A Streamlit app for interacting with the langgraph agent via a simple chat interface.
-# The app has three main functions which are all run async:
-
-# - main() - sets up the streamlit app and high level structure
-# - draw_messages() - draws a set of chat messages - either replaying existing messages
-#   or streaming new ones.
-# - handle_feedback() - Draws a feedback widget and records feedback from the user.
-
-# The app heavily uses AgentClient to interact with the agent's FastAPI endpoints.
-
-
-APP_TITLE = "Agent Service Toolkit"
-APP_ICON = "🧰"
-USER_ID_COOKIE = "user_id"
-
-
-def get_or_create_user_id() -> str:
-    """Get the user ID from session state or URL parameters, or create a new one if it doesn't exist."""
-    # Check if user_id exists in session state
-    if USER_ID_COOKIE in st.session_state:
-        return st.session_state[USER_ID_COOKIE]
-
-    # Try to get from URL parameters using the new st.query_params
-    if USER_ID_COOKIE in st.query_params:
-        user_id = st.query_params[USER_ID_COOKIE]
-        st.session_state[USER_ID_COOKIE] = user_id
-        return user_id
-
-    # Generate a new user_id if not found
-    user_id = str(uuid.uuid4())
-
-    # Store in session state for this session
-    st.session_state[USER_ID_COOKIE] = user_id
-
-    # Also add to URL parameters so it can be bookmarked/shared
-    st.query_params[USER_ID_COOKIE] = user_id
-
-    return user_id
+ASSETS = Path(__file__).with_name("refund_assets")
+STATUS = {
+    "PENDING_REVIEW": "待人工审核",
+    "APPROVED": "审核通过，等待退款",
+    "REFUNDED": "已退款",
+    "REJECTED": "审核未通过",
+    "CANCELLED": "已取消",
+}
+ICONS = {
+    "bag": '<path d="M4 7h16l1 14H3L4 7Z"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/>'
+           '<path d="M9 15h5a2 2 0 0 1 0 4M11 13l-2 2 2 2"/>',
+    "chat": '<path d="M3 14v-3a9 9 0 1 1 18 0v4a5 5 0 0 1-5 5h-3"/>'
+            '<rect x="3" y="11" width="4" height="6" rx="2"/>'
+            '<rect x="17" y="11" width="4" height="6" rx="2"/><path d="M11 20h2"/>',
+    "order": '<rect x="4" y="3" width="16" height="18" rx="3"/>'
+             '<path d="M8 8h8M8 12h8M8 16h4"/>',
+    "shield": '<path d="M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5Z"/><path d="m9 12 2 2 4-5"/>',
+    "check": '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+    "help": '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .8-1.5 1-1.5 2.3m0 3h.01"/>',
+}
 
 
-@st.cache_data(ttl=600, show_spinner=False)
-def fetch_user_threads_cached(
-    base_url: str, user_id: str, agent_id: str | None = None, limit: int = 20
-) -> UserThreads:
-    """
-    Fetch and cache user threads using the new synchronous get_user_threads method.
-    """
-    client = AgentClient(base_url=base_url, get_info=False)
-    return client.get_user_threads(user_id=user_id, agent=agent_id, limit=limit)
+def illustration(svg: str, name: str) -> str:
+    data = b64encode(svg.encode()).decode()
+    return f'<img alt="" class="{name}" src="data:image/svg+xml;base64,{data}">'
 
 
-async def main() -> None:
-    st.set_page_config(
-        page_title=APP_TITLE,
-        page_icon=APP_ICON,
-        menu_items={},
+def icon(name: str) -> str:
+    color = "white" if name == "bag" else "#007e6a"
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        f'stroke="{color}" '
+        'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+        + ICONS[name] + "</svg>"
     )
+    return illustration(svg, "glyph")
 
-    # Hide the streamlit upper-right chrome
-    st.html(
-        """
-        <style>
-        [data-testid="stStatusWidget"] {
-                visibility: hidden;
-                height: 0%;
-                position: fixed;
-            }
-        </style>
-        """,
-    )
-    if st.get_option("client.toolbarMode") != "minimal":
-        st.set_option("client.toolbarMode", "minimal")
-        await asyncio.sleep(0.1)
-        st.rerun()
 
-    # Get or create user ID
-    user_id = get_or_create_user_id()
+def money(cents: int) -> str:
+    return f"¥{cents // 100:,}.{cents % 100:02d}"
 
-    if "agent_client" not in st.session_state:
-        load_dotenv()
-        agent_url = os.getenv("AGENT_URL")
-        if not agent_url:
-            host = os.getenv("HOST", "0.0.0.0")
-            port = os.getenv("PORT", 8080)
-            agent_url = f"http://{host}:{port}"
-        try:
-            with st.spinner("Connecting to agent service..."):
-                st.session_state.agent_client = AgentClient(base_url=agent_url)
-        except AgentClientError as e:
-            st.error(f"Error connecting to agent service at {agent_url}: {e}")
-            st.markdown("The service might be booting up. Try again in a few seconds.")
-            st.stop()
-    agent_client: AgentClient = st.session_state.agent_client
 
-    # Initialize voice manager (once per session)
-    if "voice_manager" not in st.session_state:
-        st.session_state.voice_manager = VoiceManager.from_env()
-    voice = st.session_state.voice_manager
+@dataclass
+class Page:
+    account: RefundSession | None = None
+    history: list[tuple[str, str]] = field(default_factory=list)
+    review: Review | None = None
+    ticket: Ticket | None = None
+    expires: float = 0
+    feedback: str = ""
+    resume: bool = False
+    pending: str = ""
 
-    if "thread_id" not in st.session_state:
-        thread_id = st.query_params.get("thread_id")
-        if not thread_id:
-            thread_id = str(uuid.uuid4())
-            messages = []
-        else:
-            # Read the agent from the URL so history is fetched through the graph that
-            # created the thread.
-            resume_agent = st.query_params.get("agent") or agent_client.agent
-            try:
-                messages: ChatHistory = agent_client.get_history(
-                    thread_id=thread_id, agent=resume_agent
-                ).messages
-            except AgentClientError:
-                st.error("No message history found for this Thread ID.")
-                messages = []
-        st.session_state.messages = messages
-        st.session_state.thread_id = thread_id
-
-    # Keep thread_id in the URL so the address bar is directly shareable.
-    st.query_params["thread_id"] = st.session_state.thread_id
-
-    # Config options
-    with st.sidebar:
-        st.header(f"{APP_ICON} {APP_TITLE}")
-
-        ""
-        "Full toolkit for running an AI agent service built with LangGraph, FastAPI and Streamlit"
-        ""
-
-        if st.button(":material/chat: New Chat", use_container_width=True):
-            st.session_state.messages = []
-            st.session_state.thread_id = str(uuid.uuid4())
-            # Clear saved audio when starting new chat
-            if "last_audio" in st.session_state:
-                del st.session_state.last_audio
-            st.rerun()
-
-        with st.expander(":material/history: Previous Chats", expanded=False):
-            try:
-                url_agent = st.query_params.get("agent")
-                if url_agent in [a.key for a in agent_client.info.agents]:
-                    agent_client.agent = url_agent
-                else:
-                    agent_client.agent = agent_client.info.default_agent
-                user_threads = fetch_user_threads_cached(
-                    base_url=agent_client.base_url,
-                    user_id=user_id,
-                    agent_id=agent_client.agent,
-                    limit=20,
-                )
-                thread_list = user_threads.threads
-            except Exception as e:
-                st.caption(f"Couldn't load conversation history: {e}")
-                thread_list = []
-
-            for t in thread_list:
-                label = t.title or f"Chat {t.thread_id[:8]}"
-                if st.button(label, key=f"thread_{t.thread_id}", use_container_width=True):
-                    try:
-                        history: ChatHistory = agent_client.get_history(
-                            thread_id=t.thread_id, agent=t.agent_id
-                        )
-                    except AgentClientError:
-                        st.error("Could not load that conversation.")
-                        continue
-                    st.session_state.messages = history.messages
-                    st.session_state.thread_id = t.thread_id
-                    st.query_params["thread_id"] = t.thread_id
-                    if "last_audio" in st.session_state:
-                        del st.session_state.last_audio
-                    st.rerun()
-
-        with st.popover(":material/settings: Settings", use_container_width=True):
-            model_idx = agent_client.info.models.index(agent_client.info.default_model)
-            model = st.selectbox("LLM to use", options=agent_client.info.models, index=model_idx)
-            agent_list = [a.key for a in agent_client.info.agents]
-            agent_idx = agent_list.index(agent_client.info.default_agent)
-            # Sync the selection to the ?agent= URL param (dropped when it's the default).
-            agent_client.agent = st.selectbox(
-                "Agent to use",
-                options=agent_list,
-                index=agent_idx,
-                key="agent",
-                bind="query-params",
-                on_change=fetch_user_threads_cached.clear,
-            )
-            use_streaming = st.toggle("Stream results", value=True)
-            # Audio toggle with callback: clears cached audio when toggled off
-            enable_audio = st.toggle(
-                "Enable audio generation",
-                value=True,
-                disabled=not voice or not voice.tts,
-                help="Configure VOICE_TTS_PROVIDER in .env to enable"
-                if not voice or not voice.tts
-                else None,
-                on_change=lambda: (
-                    st.session_state.pop("last_audio", None)
-                    if not st.session_state.get("enable_audio", True)
-                    else None
-                ),
-                key="enable_audio",
-            )
-
-            # Display user ID (for debugging or user information)
-            st.text_input("User ID (read-only)", value=user_id, disabled=True)
-
-        @st.dialog("Architecture")
-        def architecture_dialog() -> None:
-            st.image(
-                "https://github.com/JoshuaC215/agent-service-toolkit/blob/main/media/agent_architecture.png?raw=true"
-            )
-            "[View full size on Github](https://github.com/JoshuaC215/agent-service-toolkit/blob/main/media/agent_architecture.png)"
-            st.caption(
-                "App hosted on [Streamlit Cloud](https://share.streamlit.io/) with FastAPI service running in [Azure](https://learn.microsoft.com/en-us/azure/app-service/)"
-            )
-
-        if st.button(":material/schema: Architecture", use_container_width=True):
-            architecture_dialog()
-
-        with st.popover(":material/policy: Privacy", use_container_width=True):
-            st.write(
-                "Prompts, responses and feedback in this app are anonymously recorded and saved to LangSmith for product evaluation and improvement purposes only."
-            )
-
-        @st.dialog("Share/resume chat")
-        def share_chat_dialog() -> None:
-            # st.context.url is the browser URL (with query string stripped). Rebuild
-            # the params, including the agent so the thread resumes through the right graph.
-            if not st.context.url:
-                st.error("Could not determine the app URL to build a shareable link.")
-                return
-            query = urllib.parse.urlencode(
-                {
-                    "thread_id": st.session_state.thread_id,
-                    "agent": agent_client.agent,
-                    USER_ID_COOKIE: user_id,
-                }
-            )
-            chat_url = f"{st.context.url}?{query}"
-            st.markdown(f"**Chat URL:**\n```text\n{chat_url}\n```")
-            st.info("Copy the above URL to share or revisit this chat")
-
-        if st.button(":material/upload: Share/resume chat", use_container_width=True):
-            share_chat_dialog()
-
-        "[View the source code](https://github.com/JoshuaC215/agent-service-toolkit)"
-        st.caption(
-            "Made with :material/favorite: by [Joshua](https://www.linkedin.com/in/joshua-k-carroll/) in Oakland"
-        )
-
-    # Draw existing messages
-    messages: list[ChatMessage] = st.session_state.messages
-
-    if len(messages) == 0:
-        match agent_client.agent:
-            case "chatbot":
-                WELCOME = "Hello! I'm a simple chatbot. Ask me anything!"
-            case "interrupt-agent":
-                WELCOME = "Hello! I'm an interrupt agent. Tell me your birthday and I will predict your personality!"
-            case "research-assistant":
-                WELCOME = "Hello! I'm an AI-powered research assistant with web search and a calculator. Ask me anything!"
-            case "rag-assistant":
-                WELCOME = """Hello! I'm an AI-powered Company Policy & HR assistant with access to AcmeTech's Employee Handbook.
-                I can help you find information about benefits, remote work, time-off policies, company values, and more. Ask me anything!"""
-            case _:
-                WELCOME = "Hello! I'm an AI agent. Ask me anything!"
-
-        with st.chat_message("ai"):
-            st.write(WELCOME)
-
-    # draw_messages() expects an async iterator over messages
-    async def amessage_iter() -> AsyncGenerator[ChatMessage, None]:
-        for m in messages:
-            yield m
-
-    await draw_messages(amessage_iter())
-
-    # Render saved audio for the last AI message (if it exists)
-    # This ensures audio persists across st.rerun() calls
-    if (
-        voice
-        and enable_audio
-        and "last_audio" in st.session_state
-        and st.session_state.last_message
-        and len(messages) > 0
-        and messages[-1].type == "ai"
-    ):
-        with st.session_state.last_message:
-            audio_data = st.session_state.last_audio
-            st.audio(audio_data["data"], format=audio_data["format"])
-
-    # Generate new message if the user provided new input
-    # Use voice manager if available, otherwise fall back to regular input
-    # REQUIRED: Set VOICE_STT_PROVIDER, VOICE_TTS_PROVIDER, OPENAI_API_KEY
-    # in app .env (NOT service .env) to enable voice features.
-    if voice:
-        user_input = voice.get_chat_input()
-    else:
-        user_input = st.chat_input()
-
-    if user_input:
-        is_first_message = len(messages) == 0
-        messages.append(ChatMessage(type="human", content=user_input))
-        st.chat_message("human").write(user_input)
-        try:
-            if use_streaming:
-                stream = agent_client.astream(
-                    message=user_input,
-                    model=model,
-                    thread_id=st.session_state.thread_id,
-                    user_id=user_id,
-                )
-                await draw_messages(stream, is_new=True)
-                # Generate TTS audio for streaming response
-                # Note: draw_messages() stores the final message in st.session_state.messages
-                # and the container reference in st.session_state.last_message
-                if voice and enable_audio and st.session_state.messages:
-                    last_msg = st.session_state.messages[-1]
-                    # Only generate audio for AI responses with content
-                    if last_msg.type == "ai" and last_msg.content:
-                        # Use audio_only=True since text was already streamed by draw_messages()
-                        voice.render_message(
-                            last_msg.content,
-                            container=st.session_state.last_message,
-                            audio_only=True,
-                        )
+    def accept(self, turn: Turn, text: str = "") -> None:
+        self.feedback = ""
+        self.review = turn.review
+        self.ticket = turn.ticket
+        self.resume = turn.stage == "confirming" and not turn.review
+        if text:
+            self.history.append(("buyer", text))
+        if turn.review:
+            self.expires = time.monotonic() + turn.review.expires_in
+            if turn.review.action == "recover":
+                answer = "提交结果暂时未知，请按原申请编号查询结果。"
+            elif turn.recovery == "REVIEW_REQUIRED":
+                answer = "暂未查到工单，请重新核对明细并授权。"
             else:
-                response = await agent_client.ainvoke(
-                    message=user_input,
-                    model=model,
-                    thread_id=st.session_state.thread_id,
-                    user_id=user_id,
+                intro = "申请已更新" if turn.review.changes else "已为你核算退款金额"
+                answer = (
+                    f"{intro}。{turn.review.product} × {turn.review.quantity} 件，"
+                    f"预计退款 {money(turn.review.amount_cents)}。\n"
+                    "请核对退款明细。如需修改，直接告诉我新的商品、数量或原因。"
                 )
-                messages.append(response)
-                # Render AI response with optional voice
-                with st.chat_message("ai"):
-                    if voice and enable_audio:
-                        voice.render_message(response.content)
-                    else:
-                        st.write(response.content)
-            if is_first_message:
-                fetch_user_threads_cached.clear()
-            st.rerun()  # Clear stale containers
-        except AgentClientError as e:
-            st.error(f"Error generating response: {e}")
-            st.stop()
-
-    # If messages have been generated, show feedback widget
-    if len(messages) > 0 and st.session_state.last_message:
-        with st.session_state.last_message:
-            await handle_feedback()
+        elif turn.ticket and not text:
+            answer = f"退款申请已提交。工单号 {turn.ticket.id}，{STATUS.get(turn.ticket.status, '请查询进度')}。"
+        else:
+            answer = turn.reply.replace("**", "").replace("`", "").replace("；", "。")
+        self.history.append(("assistant", answer))
 
 
-async def draw_messages(
-    messages_agen: AsyncGenerator[ChatMessage | str, None],
-    is_new: bool = False,
-) -> None:
-    """
-    Draws a set of chat messages - either replaying existing messages
-    or streaming new ones.
+def reset(account: RefundSession | None = None, message: str = "") -> None:
+    st.session_state.page = Page(account=account, feedback=message)
+    st.rerun()
 
-    This function has additional logic to handle streaming tokens and tool calls.
-    - Use a placeholder container to render streaming tokens as they arrive.
-    - Use a status container to render tool calls. Track the tool inputs and outputs
-      and update the status container accordingly.
 
-    The function also needs to track the last message container in session state
-    since later messages can draw to the same container. This is also used for
-    drawing the feedback widget in the latest chat message.
+def perform(page: Page, text: str = "", *, transaction_key: str = "") -> None:
+    try:
+        if not page.account:
+            RefundSession.check_message(text)
+            page.pending = text
+            page.feedback = "请先登录。登录后将发送这条消息。"
+            st.rerun()
+        if text:
+            with st.spinner("正在处理你的问题…"):
+                turn = page.account.message(text)
+        elif page.review:
+            if time.monotonic() >= page.expires:
+                raise PortalError("核对时间已过，请重新核对申请。", invalidate=True)
+            with st.spinner("正在核实申请…"):
+                turn = page.account.confirm(page.review, transaction_key)
+        else:
+            return
+        page.accept(turn, text)
+    except PortalError as error:
+        if error.logout:
+            reset(message=str(error))
+        page.feedback = str(error)
+        if error.invalidate:
+            page.resume = bool(page.review) or page.resume
+            page.review = None
+    st.rerun()
 
-    Args:
-        messages_aiter: An async iterator over messages to draw.
-        is_new: Whether the messages are new or not.
-    """
 
-    # Keep track of the last message container
-    last_message_type = None
-    st.session_state.last_message = None
+def heading(name: str, title: str, badge: str = "") -> None:
+    extra = f'<span class="tag">{escape(badge)}</span>' if badge else ""
+    st.html(f'<h2 class="section-title">{icon(name)}{title}{extra}</h2>')
 
-    # Placeholder for intermediate streaming tokens
-    streaming_content = ""
-    streaming_placeholder = None
 
-    # Iterate over the messages and draw them
-    while msg := await anext(messages_agen, None):
-        # str message represents an intermediate token being streamed
-        if isinstance(msg, str):
-            # If placeholder is empty, this is the first token of a new message
-            # being streamed. We need to do setup.
-            if not streaming_placeholder:
-                if last_message_type != "ai":
-                    last_message_type = "ai"
-                    st.session_state.last_message = st.chat_message("ai")
-                with st.session_state.last_message:
-                    streaming_placeholder = st.empty()
+def header(page: Page) -> None:
+    with st.container(key="navigation", horizontal=True, vertical_alignment="center"):
+        st.html(
+            f'<div class="brand"><span>{icon("bag")}</span>售后服务中心</div>',
+            width="stretch",
+        )
+        if page.account:
+            st.html(f'<span class="user">{escape(page.account.profile.user_id)}</span>', width="content")
+            if st.button("退出登录", key="logout", type="tertiary"):
+                reset()
+        else:
+            st.html(f'<span class="safe">{icon("shield")}交易授权保护</span>', width="content")
 
-            streaming_content += msg
-            streaming_placeholder.write(streaming_content)
-            continue
-        if not isinstance(msg, ChatMessage):
-            st.error(f"Unexpected message type: {type(msg)}")
-            st.write(msg)
-            st.stop()
+    step = 3 if page.ticket else 2 if page.review else 1
+    steps = "".join(
+        f'<li class="{"active" if i == step else "done" if i < step else ""}">'
+        f'<b>{"✓" if i < step else i}</b>{label}</li>'
+        for i, label in enumerate(("填写申请", "核对明细", "提交结果"), 1)
+    )
+    title = ("申请退款", "核对退款申请", "退款申请已提交")[step - 1]
+    if page.review and page.review.action == "recover":
+        title = "查询提交结果"
+    artwork = illustration((ASSETS / "parcel.svg").read_text(encoding="utf-8"), "parcel")
+    st.html(
+        f'<div class="hero"><div><h1>{title}</h1><ol>{steps}</ol></div>{artwork}</div>'
+    )
 
-        match msg.type:
-            # A message from the user, the easiest case
-            case "human":
-                last_message_type = "human"
-                st.chat_message("human").write(msg.content)
 
-            # A message from the agent is the most complex case, since we need to
-            # handle streaming tokens and tool calls.
-            case "ai":
-                # If we're rendering new messages, store the message in session state
-                if is_new:
-                    st.session_state.messages.append(msg)
-
-                # If the last message type was not AI, create a new chat message
-                if last_message_type != "ai":
-                    last_message_type = "ai"
-                    st.session_state.last_message = st.chat_message("ai")
-
-                with st.session_state.last_message:
-                    # If the message has content, write it out.
-                    # Reset the streaming variables to prepare for the next message.
-                    if msg.content:
-                        if streaming_placeholder:
-                            streaming_placeholder.write(msg.content)
-                            streaming_content = ""
-                            streaming_placeholder = None
-                        else:
-                            st.write(msg.content)
-
-                    if msg.tool_calls:
-                        # Create a status container for each tool call and store the
-                        # status container by ID to ensure results are mapped to the
-                        # correct status container.
-                        call_results = {}
-                        for tool_call in msg.tool_calls:
-                            # Use different labels for transfer vs regular tool calls
-                            if "transfer_to" in tool_call["name"]:
-                                label = f"""💼 Sub Agent: {tool_call["name"]}"""
-                            else:
-                                label = f"""🛠️ Tool Call: {tool_call["name"]}"""
-
-                            status = st.status(
-                                label,
-                                state="running" if is_new else "complete",
-                            )
-                            call_results[tool_call["id"]] = status
-
-                        # Expect one ToolMessage for each tool call.
-                        for tool_call in msg.tool_calls:
-                            if "transfer_to" in tool_call["name"]:
-                                status = call_results[tool_call["id"]]
-                                status.update(expanded=True)
-                                await handle_sub_agent_msgs(messages_agen, status, is_new)
-                                break
-
-                            # Only non-transfer tool calls reach this point
-                            status = call_results[tool_call["id"]]
-                            status.write("Input:")
-                            status.write(tool_call["args"])
-                            tool_result: ChatMessage = await anext(messages_agen)
-
-                            if tool_result.type != "tool":
-                                st.error(f"Unexpected ChatMessage type: {tool_result.type}")
-                                st.write(tool_result)
-                                st.stop()
-
-                            # Record the message if it's new, and update the correct
-                            # status container with the result
-                            if is_new:
-                                st.session_state.messages.append(tool_result)
-                            if tool_result.tool_call_id:
-                                status = call_results[tool_result.tool_call_id]
-                            status.write("Output:")
-                            status.write(tool_result.content)
-                            status.update(state="complete")
-
-            case "custom":
-                # CustomData example used by the bg-task-agent
-                # See:
-                # - src/agents/utils.py CustomData
-                # - src/agents/bg_task_agent/task.py
+def login(page: Page) -> None:
+    with st.container(key="access", border=True):
+        heading("order", "我的订单")
+        st.html('<p class="lead">登录后可选择订单，查看可退金额和退款进度。</p>')
+        with st.form("login", clear_on_submit=True, border=False):
+            key = st.text_input("账号访问密钥", type="password", placeholder="请输入账号访问密钥",
+                                autocomplete="off", key="access_key", label_visibility="collapsed")
+            if st.form_submit_button("登录并查看订单", type="primary", width="stretch"):
                 try:
-                    task_data: TaskData = TaskData.model_validate(msg.custom_data)
-                except ValidationError:
-                    st.error("Unexpected CustomData message received from agent")
-                    st.write(msg.custom_data)
-                    st.stop()
+                    with st.spinner("正在加载订单…"):
+                        page.account = RefundSession.login(key.strip())
+                except PortalError as error:
+                    page.feedback = str(error)
+                else:
+                    page.feedback = ""
+                    pending, page.pending = page.pending, ""
+                    if pending:
+                        perform(page, pending)
+                    st.rerun()
+        if page.feedback:
+            st.warning(page.feedback)
+        if page.pending:
+            st.text(page.pending)
+            if st.button("取消发送", type="tertiary"):
+                page.pending = page.feedback = ""
+                st.rerun()
+    with st.container(key="faq", border=True):
+        heading("help", "常见问题")
+        with st.expander("找不到订单号，怎样申请退款？"):
+            st.write("登录后选择对应订单，或直接告诉助手商品名称。若有多笔匹配的订单，按提示选择即可。")
+        with st.expander("两种密钥分别用在哪里？"):
+            st.write("登录时使用账号访问密钥。核对申请后，在授权栏输入买家交易密钥。两种密钥由服务管理员分别配置。")
+        with st.expander("提交申请后，多久能收到退款？"):
+            st.write("申请通过审核后进入退款流程。可在退款助手中查询进度，实际到账时间以支付渠道的处理结果为准。")
 
-                if is_new:
-                    st.session_state.messages.append(msg)
 
-                if last_message_type != "task":
-                    last_message_type = "task"
-                    st.session_state.last_message = st.chat_message(
-                        name="task", avatar=":material/manufacturing:"
-                    )
-                    with st.session_state.last_message:
-                        status = TaskDataStatus()
+def orders(page: Page) -> None:
+    with st.container(key="orders", border=True):
+        items = page.account.profile.orders
+        heading("order", "我的订单", f"{len(items)} 笔")
+        st.html('<p class="lead">选择一笔订单，或在对话中输入订单号。</p>')
+        if not items:
+            st.info("当前账号暂无订单。")
+        for item in items:
+            with st.container(key=f"order_{item.order}"):
+                st.html(f'<div class="order-num">{escape(item.order)}</div>'
+                        f'<div class="products">{escape("、".join(item.products))}</div>')
+                with st.container(horizontal=True, gap="small"):
+                    if st.button("申请退款", key=f"apply_{item.order}"):
+                        perform(page, f"订单 {item.order} 申请退款")
+                    if st.button("查询进度", key=f"status_{item.order}", type="tertiary"):
+                        perform(page, f"查询 {item.order} 的退款进度")
 
-                status.add_and_draw_task_data(task_data)
 
-            # In case of an unexpected message type, log an error and stop
-            case _:
-                st.error(f"Unexpected ChatMessage type: {msg.type}")
-                st.write(msg)
-                st.stop()
+def details(item: Review | Ticket) -> None:
+    is_review = isinstance(item, Review)
+    fields = [
+        ("订单号", item.order), ("退款商品", item.product),
+        ("申请数量", f"{item.quantity} 件"), ("退款原因", item.reason),
+    ]
+    if is_review:
+        fields.append(("商品编号", item.item))
+        fields.append(("申请编号", item.authorization.requestId))
+    else:
+        fields.append(("工单号", item.id))
+    lines = "".join(f"<div><dt>{label}</dt><dd>{escape(value)}</dd></div>" for label, value in fields)
+    st.html(
+        f'<div class="amount">{"预计退款" if is_review else "核定退款金额"}'
+        f'<strong>{money(item.amount_cents)}</strong></div><dl class="receipt">{lines}</dl>'
+    )
 
 
-async def handle_feedback() -> None:
-    """Draws a feedback widget and records feedback from the user."""
+def review_panel(page: Page, review: Review) -> None:
+    recover = review.action == "recover"
+    with st.container(key="review", border=True):
+        heading("order", "退款明细", "待查询" if recover else "待确认")
+        details(review)
+        if review.changes:
+            names = {"order": "订单号", "item": "商品编号", "quantity": "数量",
+                     "reason": "退款原因", "amount_cents": "预计退款"}
+            previous = []
+            for name, change in review.changes.items():
+                if name in names:
+                    old = change["from"]
+                    value = money(old) if name == "amount_cents" else str(old)
+                    previous.append(f'{names[name]} {value}{" 件" if name == "quantity" else ""}')
+            if previous:
+                st.caption("修改前的申请为" + "，".join(previous) + "。")
+        if page.feedback:
+            st.warning(page.feedback)
+        if recover:
+            if st.button("查询原申请结果", type="primary", width="stretch"):
+                perform(page)
+            return
+        if review.manual_review:
+            st.info("这笔申请预计需要人工审核。")
+        with st.form(f"authorization_{len(page.history)}", clear_on_submit=True, border=False,
+                     enter_to_submit=False):
+            key = st.text_input("买家交易密钥", type="password", autocomplete="off",
+                                placeholder="请输入独立的交易密钥")
+            if st.form_submit_button("确认提交退款申请", type="primary", width="stretch"):
+                perform(page, transaction_key=key.strip())
+        if st.button("取消申请", type="tertiary", width="stretch"):
+            perform(page, "取消申请")
 
-    # Keep track of last feedback sent to avoid sending duplicates
-    if "last_feedback" not in st.session_state:
-        st.session_state.last_feedback = (None, None)
 
-    latest_run_id = st.session_state.messages[-1].run_id
-    feedback = st.feedback("stars", key=latest_run_id)
+def ticket_panel(page: Page, ticket: Ticket) -> None:
+    with st.container(key="ticket", border=True):
+        heading("check", "申请已提交")
+        status = STATUS.get(ticket.status, "请查询退款进度")
+        st.html(f'<div class="status">提交时状态 · {status}</div>')
+        details(ticket)
+        if st.button("查询最新进度", type="primary", width="stretch"):
+            perform(page, f"查询 {ticket.order} 的退款进度")
 
-    # If the feedback value or run ID has changed, send a new feedback record
-    if feedback is not None and (latest_run_id, feedback) != st.session_state.last_feedback:
-        # Normalize the feedback value (an index) to a score between 0 and 1
-        normalized_score = (feedback + 1) / 5.0
 
-        agent_client: AgentClient = st.session_state.agent_client
-        try:
-            await agent_client.acreate_feedback(
-                run_id=latest_run_id,
-                key="human-feedback-stars",
-                score=normalized_score,
-                kwargs={"comment": "In-line human feedback"},
+def conversation(page: Page) -> None:
+    recovering = page.review and page.review.action == "recover"
+    with st.container(key="chat", border=True):
+        with st.container(horizontal=True, vertical_alignment="center", key="chat_header"):
+            heading("chat", "退款助手")
+            if page.history and not recovering:
+                if st.button("新建申请", icon=":material/add:", type="tertiary", key="new"):
+                    reset(page.account.new_application())
+        with st.container(key="transcript", height=263, border=False, autoscroll=True):
+            if not page.history:
+                st.html(
+                    '<div class="welcome"><h3>你好，想办理哪笔退款？</h3>'
+                    '<p>告诉我订单号、商品、数量和退款原因，我会帮你核算退款金额。</p>'
+                    '<div class="sample"><span>可以这样说</span>'
+                    '订单 ORD-20261201-001 的杯刷退 1 件，商家寄错了。</div></div>'
+                )
+            for role, content in page.history:
+                st.html(f'<div class="bubble {role}">{escape(content)}</div>')
+        if page.feedback and page.account and not page.review:
+            st.warning(page.feedback)
+        if not recovering:
+            with st.container(horizontal=True, key="shortcuts", gap="small"):
+                if page.resume and st.button("重新核对申请", key="resume", type="primary"):
+                    perform(page, "继续申请")
+                if page.review:
+                    if st.button("修改申请", icon=":material/edit:"):
+                        perform(page, "修改申请")
+                else:
+                    if st.button("查询进度", icon=":material/history:", key="history"):
+                        perform(page, "查询退款进度")
+                    if st.button("可退金额", icon=":material/account_balance_wallet:", key="balance"):
+                        perform(page, "查询可退金额")
+                if st.button("退款规则", icon=":material/description:", key="policy"):
+                    perform(page, "退款规则是什么？")
+            text = st.chat_input(
+                "输入修改内容，例如改成 2 件" if page.review else "输入订单号或描述退款需求…",
+                key="message", max_chars=1024,
             )
-        except AgentClientError as e:
-            st.error(f"Error recording feedback: {e}")
-            st.stop()
-        st.session_state.last_feedback = (latest_run_id, feedback)
-        st.toast("Feedback recorded", icon=":material/reviews:")
+            if text and text.strip():
+                perform(page, text.strip())
+        st.html(f'<div class="privacy">{icon("shield")}请勿在对话中发送密码或密钥</div>')
 
 
-async def handle_sub_agent_msgs(messages_agen, status, is_new):
-    """
-    This function segregates agent output into a status container.
-    It handles all messages after the initial tool call message
-    until it reaches the final AI message.
-
-    Enhanced to support nested multi-agent hierarchies with handoff back messages.
-
-    Args:
-        messages_agen: Async generator of messages
-        status: the status container for the current agent
-        is_new: Whether messages are new or replayed
-    """
-    nested_popovers = {}
-
-    # looking for the transfer Success tool call message
-    first_msg = await anext(messages_agen)
-    if is_new:
-        st.session_state.messages.append(first_msg)
-
-    # Continue reading until we get an explicit handoff back
-    while True:
-        # Read next message
-        sub_msg = await anext(messages_agen)
-
-        # this should only happen is skip_stream flag is removed
-        # if isinstance(sub_msg, str):
-        #     continue
-
-        if is_new:
-            st.session_state.messages.append(sub_msg)
-
-        # Handle tool results with nested popovers
-        if sub_msg.type == "tool" and sub_msg.tool_call_id in nested_popovers:
-            popover = nested_popovers[sub_msg.tool_call_id]
-            popover.write("**Output:**")
-            popover.write(sub_msg.content)
-            continue
-
-        # Handle transfer_back_to tool calls - these indicate a sub-agent is returning control
-        if (
-            hasattr(sub_msg, "tool_calls")
-            and sub_msg.tool_calls
-            and any("transfer_back_to" in tc.get("name", "") for tc in sub_msg.tool_calls)
-        ):
-            # Process transfer_back_to tool calls
-            for tc in sub_msg.tool_calls:
-                if "transfer_back_to" in tc.get("name", ""):
-                    # Read the corresponding tool result
-                    transfer_result = await anext(messages_agen)
-                    if is_new:
-                        st.session_state.messages.append(transfer_result)
-
-            # After processing transfer back, we're done with this agent
-            if status:
-                status.update(state="complete")
-            break
-
-        # Display content and tool calls in the same nested status
-        if status:
-            if sub_msg.content:
-                status.write(sub_msg.content)
-
-            if hasattr(sub_msg, "tool_calls") and sub_msg.tool_calls:
-                for tc in sub_msg.tool_calls:
-                    # Check if this is a nested transfer/delegate
-                    if "transfer_to" in tc["name"]:
-                        # Create a nested status container for the sub-agent
-                        nested_status = status.status(
-                            f"""💼 Sub Agent: {tc["name"]}""",
-                            state="running" if is_new else "complete",
-                            expanded=True,
-                        )
-
-                        # Recursively handle sub-agents of this sub-agent
-                        await handle_sub_agent_msgs(messages_agen, nested_status, is_new)
-                    else:
-                        # Regular tool call - create popover
-                        popover = status.popover(f"{tc['name']}", icon="🛠️")
-                        popover.write(f"**Tool:** {tc['name']}")
-                        popover.write("**Input:**")
-                        popover.write(tc["args"])
-                        # Store the popover reference using the tool call ID
-                        nested_popovers[tc["id"]] = popover
+def main() -> None:
+    st.set_page_config(page_title="退款申请 · 售后服务中心", page_icon=":material/package_2:",
+                       layout="wide", initial_sidebar_state="collapsed")
+    st.html(ASSETS / "refund.css")
+    if "page" not in st.session_state:
+        st.session_state.page = Page()
+    page = st.session_state.page
+    header(page)
+    with st.container(key="workspace"):
+        conversation(page)
+        if not page.account:
+            login(page)
+        elif page.review:
+            review_panel(page, page.review)
+        elif page.ticket:
+            ticket_panel(page, page.ticket)
+        else:
+            orders(page)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

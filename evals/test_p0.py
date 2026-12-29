@@ -1,4 +1,4 @@
-"""Exercise bounded context, long SQLite conversations and reason corrections."""
+"""Exercise bounded context, long Redis conversations and reason corrections."""
 import argparse
 import asyncio
 import json
@@ -50,7 +50,7 @@ async def conversation(db, live):
     backend = SandboxBackend()
     metrics = []
     async def send(text, thread="long"):
-        async with AsyncSqliteSaver.from_conn_string(db) as saver:
+        async with RedisSaver.from_conn_string(db) as saver:
             graph = agent.build_aftersales_graph().compile(checkpointer=saver)
             opts = dict(thread_id=thread, user_id="U-1001", mcp_client=backend, disable_llm_extraction=True)
             return await graph.ainvoke({"messages": [HumanMessage(content=text)]}, {"configurable": opts})
@@ -98,7 +98,7 @@ async def conversation(db, live):
     await send(f"{B} 退款记录", "failed")
     await send("ORD-20261204-004 还能退多少", "failed")
     assert not (await send("再查一次", "failed")).get("inquiry_order")
-    print("PASS 50 turns, SQLite reopen, recap, fresh tools, isolation and final confirmation")
+    print("PASS 50 turns, Redis reopen, recap, fresh tools, isolation and final confirmation")
     return metrics
 
 
@@ -151,7 +151,7 @@ async def main(live):
     local = ROOT / ".local"
     local.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=local) as directory:
-        metrics = await conversation(str(Path(directory) / "sessions.sqlite"), live)
+        metrics = await conversation(str(Path(directory) / "sessions.redis"), live)
     await decisions()
     if live:
         (ROOT / "docs/p0-context.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf8")
@@ -167,5 +167,5 @@ if __name__ == "__main__":
     from workflow_benchmark import agent, HumanMessage, MemorySaver, SandboxBackend
     from agents.aftersales_agent import context
     from langchain_core.callbacks import AsyncCallbackHandler
-    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from refund_checkpoint import RedisSaver
     asyncio.run(main(args.glm))

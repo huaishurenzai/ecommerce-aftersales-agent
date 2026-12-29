@@ -135,7 +135,7 @@ public class OrderQueryService {
 
     public RefundHistoryResponse getRefundHistory(String orderId, String userId) {
         validateUserId(userId);
-        requireOwnedOrder(orderId, userId);
+        basic(orderId, userId);
 
         Map<String, String> productNameByItemId = traffic.names(userId, orderId, () -> productNames(orderId));
 
@@ -160,6 +160,21 @@ public class OrderQueryService {
                 .toList();
 
         return new RefundHistoryResponse(orderId, ticketItems);
+    }
+
+    public record Basic(String userId, String status, String deliveredAt) {}
+
+    public Basic basic(String orderId, String userId) {
+        validateUserId(userId);
+        Basic result = traffic.cached("refund:basic:" + orderId, Basic.class, () -> {
+            var order = orderMapper.selectById(orderId);
+            return order == null ? null : new Basic(order.getUserId(), order.getStatus(),
+                    order.getDeliveredAt()==null ? null : TimeFormatters.toChinaOffset(order.getDeliveredAt()).toString());
+        });
+        if (result == null) throw new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "未找到订单");
+        if (!userId.equals(result.userId()))
+            throw new ApiException(HttpStatus.FORBIDDEN, "ORDER_OWNERSHIP_MISMATCH", "该订单不属于当前用户");
+        return result;
     }
 
     private OrderEntity requireOwnedOrder(String orderId, String userId) {

@@ -40,10 +40,10 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-@SpringBootTest
+@SpringBootTest(properties = "refund.approval.required=false")
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:aftersales_day6_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "spring.datasource.url=jdbc:h2:mem:aftersales_review_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "spring.datasource.driver-class-name=org.h2.Driver",
@@ -100,7 +100,7 @@ class TicketReviewAndRefundTests {
 
     @Test
     void shouldApprovePendingTicketAndCompleteSimulatedRefund() throws Exception {
-        String ticketId = createPendingReviewTicket("req-day6-approve-001", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
+        String ticketId = createPendingReviewTicket("req-review-approve-001", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
 
         // 1. 人工审核通过：PENDING_REVIEW -> APPROVED，额度保持 reserved 不变
         mockMvc.perform(post("/api/tickets/{ticketId}/review", ticketId)
@@ -147,7 +147,7 @@ class TicketReviewAndRefundTests {
 
     @Test
     void shouldRejectPendingTicketAndReleaseReservedQuotaForFutureApplications() throws Exception {
-        String ticketId = createPendingReviewTicket("req-day6-reject-001", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
+        String ticketId = createPendingReviewTicket("req-review-reject-001", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
 
         // 审核拒绝：PENDING_REVIEW -> REJECTED，并释放两级预占额度
         mockMvc.perform(post("/api/tickets/{ticketId}/review", ticketId)
@@ -177,13 +177,13 @@ class TicketReviewAndRefundTests {
         assertThat(item.availableQuantity()).isEqualTo(1);
 
         // 释放额度后，允许用户重新提交新的退款申请
-        String retryTicketId = createPendingReviewTicket("req-day6-reject-retry-002", "ORD-20261203-003", "ITEM-003-A", "QUALITY_ISSUE");
+        String retryTicketId = createPendingReviewTicket("req-review-reject-retry-002", "ORD-20261203-003", "ITEM-003-A", "QUALITY_ISSUE");
         assertThat(retryTicketId).isNotEqualTo(ticketId);
     }
 
     @Test
     void shouldRejectDuplicateReviewsAndInvalidStateTransitionsWithClearDetails() throws Exception {
-        String pendingTicketId = createPendingReviewTicket("req-day6-invalid-001", "ORD-20261201-001", "ITEM-001-A", "DAMAGED");
+        String pendingTicketId = createPendingReviewTicket("req-review-invalid-001", "ORD-20261201-001", "ITEM-001-A", "DAMAGED");
 
         // 1. PENDING_REVIEW 直接调用 simulate-refund -> 409
         mockMvc.perform(post("/api/tickets/{ticketId}/simulate-refund", pendingTicketId))
@@ -243,7 +243,7 @@ class TicketReviewAndRefundTests {
                 .andExpect(jsonPath("$.details.currentStatus").value("REFUNDED"));
 
         // 4. REJECTED 状态再次审核或模拟退款 -> 409，不重复释放额度
-        String rejectedTicketId = createPendingReviewTicket("req-day6-invalid-002", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
+        String rejectedTicketId = createPendingReviewTicket("req-review-invalid-002", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
         mockMvc.perform(post("/api/tickets/{ticketId}/review", rejectedTicketId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -295,7 +295,7 @@ class TicketReviewAndRefundTests {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("TICKET_NOT_FOUND"));
 
-        String ticketId = createPendingReviewTicket("req-day6-validate-001", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
+        String ticketId = createPendingReviewTicket("req-review-validate-001", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
 
         mockMvc.perform(post("/api/tickets/{ticketId}/review", ticketId)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -322,7 +322,7 @@ class TicketReviewAndRefundTests {
 
     @Test
     void shouldAllowOnlyOneConcurrentRejectWithoutDoubleReleasingQuota() throws Exception {
-        String ticketId = createPendingReviewTicket("req-day6-conc-reject", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
+        String ticketId = createPendingReviewTicket("req-review-conc-reject", "ORD-20261203-003", "ITEM-003-A", "DAMAGED");
 
         int threads = 6;
         List<Outcome> outcomes = runConcurrently(threads, i -> ticketService.reviewTicket(
@@ -354,7 +354,7 @@ class TicketReviewAndRefundTests {
 
     @Test
     void shouldAllowOnlyOneConcurrentSimulateRefund() throws Exception {
-        String ticketId = createAutoApprovedTicket("req-day6-conc-refund", "ORD-20261201-001", "ITEM-001-A");
+        String ticketId = createAutoApprovedTicket("req-review-conc-refund", "ORD-20261201-001", "ITEM-001-A");
 
         int threads = 6;
         List<Outcome> outcomes = runConcurrently(threads, i -> ticketService.simulateRefund(ticketId));
