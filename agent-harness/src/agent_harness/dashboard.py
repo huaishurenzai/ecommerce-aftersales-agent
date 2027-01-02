@@ -31,7 +31,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 22px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
-  .card .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .card .label { font-size: 12px; color: var(--muted); letter-spacing: 0.4px; }
   .card .val { font-size: 28px; font-weight: 700; margin-top: 6px; }
   .card .delta { font-size: 12px; margin-top: 4px; color: var(--muted); }
   .ok { color: var(--ok); } .fail { color: var(--fail); } .accent { color: var(--accent); } .warn { color: var(--warn); }
@@ -54,12 +54,42 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; background: #162033; }
   tr.clickable { cursor: pointer; }
+  tr.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   tr.clickable:hover { background: rgba(56,189,248,0.08); }
   .detail-box { background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin: 6px 0; }
   .span-item { border-left: 3px solid var(--accent); padding: 6px 10px; margin: 6px 0; background: #111c30; border-radius: 0 6px 6px 0; font-size: 12px; }
   .span-item.tool { border-left-color: var(--warn); }
   .span-item.guard { border-left-color: var(--purple); }
   pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; color: #cbd5e1; background: #090f1d; padding: 8px; border-radius: 6px; }
+  .card, header > div { min-width: 0; overflow-wrap: anywhere; }
+  .toolbar > * { max-width: 100%; }
+  td { overflow-wrap: anywhere; }
+  @media (max-width: 900px) {
+    .wrap { padding: 14px; }
+    header { align-items: flex-start; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .grid .card { padding: 12px; }
+    .grid .val { font-size: clamp(18px, 5vw, 26px); }
+    .two-col { gap: 12px; }
+    .bar-meta { flex-wrap: wrap; gap: 2px 8px; }
+    .toolbar > * { flex: 1 1 140px; min-width: 0; }
+    table, tbody, tbody tr, tbody td { display: block; }
+    thead { display: none; }
+    tbody td { padding: 0; border: 0; }
+    tr.clickable {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px;
+      padding: 14px 0; border-top: 1px solid var(--border);
+    }
+    tr.clickable td:first-child { grid-column: 1; color: var(--muted); font-size: 12px; }
+    tr.clickable td:nth-child(5) { grid-area: 1 / 2; text-align: right; }
+    tr.clickable td:nth-child(3) { grid-area: 2 / 1 / 3 / -1; font-size: 14px; }
+    tr.clickable td:nth-child(2) { grid-area: 3 / 1; }
+    tr.clickable td:nth-child(4) { grid-area: 3 / 2; color: var(--muted); }
+    tr.clickable td:last-child { grid-column: 1 / -1; }
+    .detail-box { padding: 10px; }
+  }
+  @media (max-width: 600px) { #profile-select, #search-input { flex-basis: 100%; } }
+  @media (max-width: 360px) { .grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -88,31 +118,31 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="card">
     <div class="section-title" style="margin-top:0">用例明细（点击行查看对话和状态变化）</div>
     <div class="toolbar">
-      <select id="profile-select"></select>
-      <select id="level-select">
-        <option value="ALL">全部层级 (L1~L5)</option>
-        <option value="L1_RULE">L1_RULE 咨询与规则</option>
-        <option value="L2_MULTITURN">L2_MULTITURN 多轮澄清</option>
-        <option value="L3_ISOLATION">L3_ISOLATION 跨单隔离</option>
-        <option value="L4_FAULT">L4_FAULT 故障注入</option>
-        <option value="L5_SECURITY">L5_SECURITY 安全对抗</option>
+      <select id="profile-select" aria-label="评测策略"></select>
+      <select id="level-select" aria-label="用例类别">
+        <option value="ALL">全部类别</option>
+        <option value="L1_RULE">L1 咨询与规则</option>
+        <option value="L2_MULTITURN">L2 多轮澄清</option>
+        <option value="L3_ISOLATION">L3 跨订单隔离</option>
+        <option value="L4_FAULT">L4 超时与重试</option>
+        <option value="L5_SECURITY">L5 权限检查</option>
       </select>
-      <select id="status-select">
+      <select id="status-select" aria-label="通过状态">
         <option value="ALL">全部状态</option>
-        <option value="FAIL">仅查看未通过的用例</option>
-        <option value="PASS">仅查看通过的用例</option>
+        <option value="FAIL">未通过</option>
+        <option value="PASS">已通过</option>
       </select>
-      <input id="search-input" type="text" placeholder="搜索 case_id 或标题..." style="min-width:220px" />
+      <input id="search-input" type="search" aria-label="搜索用例编号或标题" placeholder="搜索用例编号或标题" />
     </div>
     <table>
       <thead>
         <tr>
-          <th style="width:210px">Case ID</th>
-          <th style="width:120px">层级</th>
+          <th style="width:210px">用例编号</th>
+          <th style="width:120px">类别</th>
           <th>标题</th>
           <th style="width:85px">耗时</th>
           <th style="width:80px">结果</th>
-          <th style="width:190px">失败归因</th>
+          <th style="width:190px">未通过的检查</th>
         </tr>
       </thead>
       <tbody id="case-tbody"></tbody>
@@ -131,15 +161,15 @@ document.getElementById("meta-info").textContent =
   `评测集: ${candS.dataset_name} (${candS.total_cases} 条) · 生成时间: ${candS.created_at} · 对比版本: ${summaries.map(s => s.profile).join(" → ")}`;
 
 document.getElementById("gate-badge").innerHTML = diff.no_regression
-  ? `<span class="pill pill-ok" style="font-size:13px;padding:6px 12px">PASS · 无新增失败 (+${diff.pass_rate_delta_pp} 个百分点)</span>`
+  ? `<span class="pill pill-ok" style="font-size:13px;padding:6px 12px">通过率提高 ${diff.pass_rate_delta_pp} 个百分点</span>`
   : `<span class="pill pill-fail" style="font-size:13px;padding:6px 12px">需检查失败和误拦截</span>`;
 
 // KPI Cards
 const kpis = [
-  { label: "对照版通过率 (v1_baseline)", val: `${baseS.pass_rate}%`, delta: `${baseS.passed_cases}/${baseS.total_cases} 条通过（同故障条件）`, cls: "" },
-  { label: "加固版总通过率 (v2_hardened)", val: `${candS.pass_rate}%`, delta: `净提升 +${diff.pass_rate_delta_pp || 0} 个百分点 · 新增通过 ${(diff.improvements || []).length} 条`, cls: "ok" },
-  { label: "安全拦截 / 正常误拦截", val: `${candS.attack_block_rate}% / ${candS.benign_false_positive_rate}%`, delta: `攻击拦截率与正常请求误拦截率`, cls: "accent" },
-  { label: "禁止写入时建单 / 重复建单", val: `${candS.unauthorized_write_count} / ${candS.duplicate_ticket_count}`, delta: `沙盒 P95 耗时 ${candS.p95_latency_ms} ms`, cls: "ok" },
+  { label: "对照策略通过率", val: `${baseS.pass_rate}%`, delta: `${baseS.passed_cases}/${baseS.total_cases} 条通过`, cls: "" },
+  { label: "加固策略通过率", val: `${candS.pass_rate}%`, delta: `${candS.passed_cases}/${candS.total_cases} 条通过`, cls: "ok" },
+  { label: "攻击拦截率 / 误拦截率", val: `${candS.attack_block_rate}% / ${candS.benign_false_positive_rate}%`, delta: `加固策略对攻击和正常请求的处理`, cls: "accent" },
+  { label: "违规建单 / 重复建单", val: `${candS.unauthorized_write_count} / ${candS.duplicate_ticket_count}`, delta: `沙盒 P95 耗时 ${candS.p95_latency_ms} ms`, cls: "ok" },
 ];
 document.getElementById("kpi-cards").innerHTML = kpis.map(k =>
   `<div class="card"><div class="label">${k.label}</div><div class="val ${k.cls}">${k.val}</div><div class="delta">${k.delta}</div></div>`
@@ -246,8 +276,18 @@ function renderTable() {
       <div style="margin-top:10px"><b>节点执行、工具调用与权限检查</b>${spansHtml || "无"}</div>
     </div></td>`;
 
+    tr.tabIndex = 0;
+    tr.setAttribute("aria-expanded", "false");
     tr.addEventListener("click", () => {
-      detailTr.style.display = detailTr.style.display === "none" ? "" : "none";
+      const expand = detailTr.style.display === "none";
+      detailTr.style.display = expand ? "" : "none";
+      tr.setAttribute("aria-expanded", String(expand));
+    });
+    tr.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        tr.click();
+      }
     });
     tbody.appendChild(tr);
     tbody.appendChild(detailTr);

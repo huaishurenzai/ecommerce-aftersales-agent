@@ -7,6 +7,13 @@
 
 [核心集](datasets/benchmark_v1.jsonl)有 60 条用例。[扩充集](datasets/benchmark_v2.jsonl)有 200 条，包含核心场景。两份数据分别统计，覆盖规则咨询、多轮申请、跨订单状态、故障处理和越权请求。详见[标注与评分说明](datasets/ANNOTATION_SPEC.md)。
 
+## 交互式报告
+
+- [查看扩充集报告（200 条）](https://htmlpreview.github.io/?https://raw.githubusercontent.com/huaishurenzai/ecommerce-aftersales-agent/main/docs/evaluation/benchmark-200.html) · [HTML 文件](../docs/evaluation/benchmark-200.html)
+- [查看核心集报告（60 条）](https://htmlpreview.github.io/?https://raw.githubusercontent.com/huaishurenzai/ecommerce-aftersales-agent/main/docs/evaluation/benchmark-60.html) · [HTML 文件](../docs/evaluation/benchmark-60.html)
+
+搜索 `L4_D16`，点击用例展开明细。切换策略，可以查看提交超时且未查到工单时，两种策略各自执行了哪些操作。
+
 ## 运行测试
 
 在仓库根目录使用 Python 3.12、uv 和 PowerShell 执行以下命令。默认使用关键词检索，无需外部模型或数据库。

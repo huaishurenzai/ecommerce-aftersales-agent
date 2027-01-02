@@ -4,6 +4,15 @@
 
 [本机启动](#本机启动) · [服务部署](docs/refund-ha.md) · [测试说明](evals/README.md) · [对话回归评测](agent-harness/README.md)
 
+## 离线评测报告
+
+| 评测集 | 对照策略通过率 | 加固策略通过率 | 交互式报告 |
+| --- | ---: | ---: | --- |
+| 扩充集 | 133/200（66.5%） | **183/200（91.5%）** | [在线查看 200 条用例](https://htmlpreview.github.io/?https://raw.githubusercontent.com/huaishurenzai/ecommerce-aftersales-agent/main/docs/evaluation/benchmark-200.html) · [HTML 文件](docs/evaluation/benchmark-200.html) |
+| 核心集 | 41/60（68.3%） | **57/60（95.0%）** | [在线查看 60 条用例](https://htmlpreview.github.io/?https://raw.githubusercontent.com/huaishurenzai/ecommerce-aftersales-agent/main/docs/evaluation/benchmark-60.html) · [HTML 文件](docs/evaluation/benchmark-60.html) |
+
+两组评测使用模拟订单，扩充集包含核心场景。打开报告后，可按策略、类别和通过状态筛选，点击用例查看对话、工具调用和检查结果。下载 HTML 文件后也可离线查看。
+
 ## 试办一笔部分退款
 
 使用新初始化的模拟账号 `U-1001`。这笔订单含 2 件杯刷，每件 15 元。
