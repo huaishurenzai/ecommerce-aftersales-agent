@@ -5,7 +5,7 @@
 ## 离线对话测试
 
 ```powershell
-uv sync --project agent-service-toolkit --frozen
+uv sync --project agent-service-toolkit --locked
 $py = ".\agent-service-toolkit\.venv\Scripts\python.exe"
 $env:USE_FAKE_MODEL = "true"
 & $py evals/runner.py --cases evals/cases/core.json evals/cases/dev.json evals/cases/holdout.json
@@ -22,6 +22,8 @@ $env:USE_FAKE_MODEL = "true"
 | [llm_representative.json](cases/llm_representative.json) | 使用模型提取口语表达中的申请字段 |
 
 使用 `--case-id` 选择单条用例，使用 `--out-json .local/results.json` 导出报告。要测试模型，另开终端配置 `COMPATIBLE_BASE_URL`、`COMPATIBLE_MODEL`、`COMPATIBLE_API_KEY`，并在运行器命令中添加 `--use-llm --model openai-compatible`。
+
+[对话回归评测](../agent-harness/README.md)包含 60 条核心用例和 200 条扩充用例，可分别比较超时恢复和权限检查策略。
 
 ## 服务集成测试
 

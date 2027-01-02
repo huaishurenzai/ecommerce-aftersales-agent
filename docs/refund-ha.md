@@ -1,9 +1,5 @@
 # 网站部署与访问控制
 
-## 只分享操作演示
-
-将 [index.html](demo/index.html) 和 [refund.mp4](demo/refund.mp4) 放在同一目录，用浏览器打开页面或把这两个文件上传到静态网站托管服务。访客可以点击各步骤播放相应片段，无需购买云服务器或提供账号密钥。[GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages) 可托管此类静态页面。发布时只上传演示文件。
-
 ## 邀请访客试用
 
 按[启动说明](../README.md#本机启动)运行服务。使用独立模拟账号，按[账号配置](refund-review.md#网页操作与账号配置)限制提交权限。不同访客使用不同账号，避免共用订单额度和会话数据。
@@ -19,7 +15,7 @@ demo.example.com {
 
 检查配置并重新加载 Caddy。[Caddy 自动申请 HTTPS 证书](https://caddyserver.com/docs/quick-starts/reverse-proxy)时需要正确的域名解析与外部访问条件。网站仅向外提供 80 和 443 端口，管理端口按来源地址单独限制。若只邀请少数人使用，再设置访问名单。反向代理需要支持 WebSocket。
 
-[主 Compose 配置](../docker-compose.yml)把网页、退款 API、通用 Agent、Java 和 MySQL 的宿主机端口绑定至 `127.0.0.1`。Redis 与 RabbitMQ 仅使用容器网络。保持服务端口的[本机绑定](https://docs.docker.com/engine/network/port-publishing/)。只代理网页，避免向公网暴露订单查询接口和数据库。
+[主 Compose 配置](../docker-compose.yml)把网页、退款 API、售后 Agent、Java 和 MySQL 的宿主机端口绑定至 `127.0.0.1`。Redis 与 RabbitMQ 仅使用容器网络。保持服务端口的[本机绑定](https://docs.docker.com/engine/network/port-publishing/)。只代理网页，避免向公网暴露订单查询接口和数据库。
 
 ## 运行检查
 

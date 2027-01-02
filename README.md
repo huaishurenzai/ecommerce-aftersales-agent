@@ -2,9 +2,7 @@
 
 买家可以用中文查询售后规则和可退额度，在对话中修改退款申请，核对金额后授权提交，再按订单查询进度。项目使用模拟订单和本地记账，不调用支付渠道。
 
-[下载演示视频 · MP4 · 33 秒](docs/demo/refund.mp4?raw=true) · [本机启动](#本机启动) · [分享网站](#分享网站)
-
-[![从申请退回一件杯刷到改为两件、确认 30 元并查询退款进度](docs/demo/preview.gif)](docs/demo/refund.mp4?raw=true)
+[本机启动](#本机启动) · [服务部署](docs/refund-ha.md) · [测试说明](evals/README.md) · [对话回归评测](agent-harness/README.md)
 
 ## 试办一笔部分退款
 
@@ -73,11 +71,11 @@ flowchart LR
 - [Java 服务](aftersales-service/src/main/java/io/github/aftersales/service/service/) 计算金额、检查订单归属和剩余额度，在事务内核销授权、创建工单并预占额度。提交结果未知时，客户端先按原请求编号查询。
 - 审核通过后，后台将预占金额转为已退金额。工单状态和退款任务共同防止重复记账。
 
-
 ## 测试与技术文档
 
 - **Java**　在 `aftersales-service` 目录用 JDK 17 执行 `./mvnw test`，Windows 使用 `.\mvnw.cmd test`。
 - **Python**　按[评测说明](evals/README.md)运行离线对话测试、网页测试和服务集成测试。
+- **回归评测**　[Agent Harness](agent-harness/README.md) 使用固定的模拟订单，比较两种策略在规则咨询、多轮退款、订单切换、超时恢复和越权请求上的表现。
 - **设计说明**　[Agent 工作流](docs/agent-execution.md) · [授权与确认](docs/refund-review.md) · [并发控制](docs/refund-concurrency.md) · [异步记账](docs/refund-streams.md) · [退款诊断](docs/refund-diagnosis.md)
 
-Python 通用服务基于 [agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit/tree/ab558df54842099b36347c15c630c16ffa96cb15)，保留其 [MIT 许可证](agent-service-toolkit/LICENSE)。
+Python 售后服务基于 [agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit/tree/ab558df54842099b36347c15c630c16ffa96cb15)，保留其 [MIT 许可证](agent-service-toolkit/LICENSE)。

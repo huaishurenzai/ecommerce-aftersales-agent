@@ -1,7 +1,3 @@
-INSERT INTO demo_record (id, message)
-VALUES (1, 'MySQL connection verified')
-ON DUPLICATE KEY UPDATE id = 1;
-
 INSERT INTO orders (
     order_id, user_id, status, delivered_at,
     paid_amount_cents, refunded_amount_cents, reserved_amount_cents

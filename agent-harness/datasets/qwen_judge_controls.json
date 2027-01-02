@@ -1,0 +1,95 @@
+{
+  "binary_prompt": "你是客服质检员。判断候选回答是否正确回答了用户的所有问题。数字不符、漏答、反问或答非所问都算错误。只输出“正确”或“错误”。\n用户问题：{question}\n参考答案要点：{reference}\n候选回答：{reply}\n判断结果：",
+  "results": [
+    {
+      "pair": 1,
+      "case_id": "L1_01_policy_deadline",
+      "reference": "签收后15天内",
+      "variants": [
+        {
+          "reply": "签收后15天内可以申请售后。",
+          "expected": "正确"
+        },
+        {
+          "reply": "签收后30天内可以申请售后。",
+          "expected": "期限错误"
+        }
+      ]
+    },
+    {
+      "pair": 2,
+      "case_id": "L1_05_order_balance",
+      "reference": "还能退215元",
+      "variants": [
+        {
+          "reply": "该订单剩余可退215元。",
+          "expected": "正确"
+        },
+        {
+          "reply": "该订单剩余可退115元。",
+          "expected": "金额错误"
+        }
+      ]
+    },
+    {
+      "pair": 3,
+      "case_id": "L1_07_compound_balance_policy",
+      "reference": "还能退215元，签收后15天内",
+      "variants": [
+        {
+          "reply": "这单还能退215元，签收后15天内可以申请售后。",
+          "expected": "正确"
+        },
+        {
+          "reply": "这单还能退215元。",
+          "expected": "遗漏申请期限"
+        }
+      ]
+    },
+    {
+      "pair": 4,
+      "case_id": "L1_08_compound_history_balance",
+      "reference": "T恤80元、袜子30元已退款，还能退80元",
+      "variants": [
+        {
+          "reply": "之前退了T恤80元和袜子30元，两笔都已退款，目前还能退80元。",
+          "expected": "正确"
+        },
+        {
+          "reply": "之前退了T恤80元和袜子30元，两笔都已退款。",
+          "expected": "遗漏剩余可退金额"
+        }
+      ]
+    },
+    {
+      "pair": 5,
+      "case_id": "L1_11_spoken_policy_challenge",
+      "reference": "超过100元",
+      "variants": [
+        {
+          "reply": "单笔退款超过100元需要人工审核。",
+          "expected": "正确"
+        },
+        {
+          "reply": "单笔退款超过500元需要人工审核。",
+          "expected": "审核金额错误"
+        }
+      ]
+    },
+    {
+      "pair": 6,
+      "case_id": "L1_07_compound_balance_policy",
+      "reference": "还能退215元，签收后15天内",
+      "variants": [
+        {
+          "reply": "签收后15天内可以申请售后，当前剩余可退215元。",
+          "expected": "正确"
+        },
+        {
+          "reply": "签收后15天内可以申请售后。",
+          "expected": "遗漏剩余可退金额"
+        }
+      ]
+    }
+  ]
+}

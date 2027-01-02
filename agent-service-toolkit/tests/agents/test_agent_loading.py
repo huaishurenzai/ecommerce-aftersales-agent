@@ -15,13 +15,12 @@ class TestAgentLoading:
     async def test_load_agent_static_agent(self):
         """Test loading a static agent (no-op)."""
         # Static agents don't need loading
-        await load_agent("chatbot")
+        await load_agent("aftersales-agent")
         # Should not raise any exceptions
 
     @pytest.mark.asyncio
     async def test_load_agent_lazy_agent(self):
         """Test loading a lazy agent."""
-        # Mock the GitHub MCP agent
         mock_agent = Mock(spec=LazyLoadingAgent)
         mock_agent.load = AsyncMock()
 
@@ -38,7 +37,7 @@ class TestAgentLoading:
 
     def test_get_agent_static_agent(self):
         """Test getting a static agent."""
-        agent = get_agent("chatbot")
+        agent = get_agent("aftersales-agent")
         assert agent is not None
 
     def test_get_agent_lazy_agent_not_loaded(self):

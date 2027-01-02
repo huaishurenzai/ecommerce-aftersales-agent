@@ -209,7 +209,7 @@
       "id": "C07_user_cancel_no_ticket",
       "split": "core",
       "category": "cancel",
-      "title": "进入确认门禁后用户取消，数据库零新增零预占",
+      "title": "买家在确认前取消申请，系统不创建工单或预占额度",
       "user_id": "U-1001",
       "target_order_id": "ORD-20261201-001",
       "turns": [

@@ -2,7 +2,7 @@
     "python_version": "3.12",
     "dependencies": ["./src"],
     "graphs": {
-        "research_assistant": "./src/agents/research_assistant.py:research_assistant"
+        "aftersales_agent": "./src/agents/aftersales_agent/aftersales_agent.py:aftersales_agent"
     },
     "env": "./.env"
 }

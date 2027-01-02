@@ -1,9 +1,5 @@
 -- 相对于导入时间设置模拟订单的签收时间。
 
-INSERT INTO demo_record (id, message)
-VALUES (1, 'MySQL connection verified')
-ON DUPLICATE KEY UPDATE message = VALUES(message);
-
 INSERT INTO orders (
     order_id, user_id, status, delivered_at,
     paid_amount_cents, refunded_amount_cents, reserved_amount_cents

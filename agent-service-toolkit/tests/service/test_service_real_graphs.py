@@ -81,7 +81,7 @@ async def report_progress(state: MessagesState, writer: StreamWriter) -> Message
 
 
 def build_custom_data_agent(checkpointer):
-    """The bg-task-agent shape: a node writing custom data alongside its messages."""
+    """Emit progress updates alongside chat messages."""
     graph = StateGraph(MessagesState)
     graph.add_node("report", report_progress)
     graph.set_entry_point("report")

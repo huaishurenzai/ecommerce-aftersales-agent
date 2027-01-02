@@ -1,7 +1,7 @@
 [project]
 name = "agent-service-toolkit"
 version = "0.1.0"
-description = "Full toolkit for running an AI agent service built with LangGraph, FastAPI and Streamlit"
+description = "After-sales assistant, refund API and Streamlit portal"
 readme = "README.md"
 authors = [{ name = "Joshua Carroll", email = "carroll.joshk@gmail.com" }]
 classifiers = [
@@ -16,15 +16,11 @@ classifiers = [
 requires-python = ">=3.12,<3.15"
 
 dependencies = [
-    "aiosqlite >=0.22.1",
-    "docx2txt ~=0.8",
-    "duckduckgo-search>=8.1.1",
     "fastapi ~=0.143.5",
     "httpx ~=0.28.1",
     "jiter ~=0.17.0",
     "langchain ~=1.4.6",
     "langchain-core ~=1.6.12",
-    "langchain-community ~=0.4.2",
     "langchain-anthropic ~=1.7.6",
     "langchain-aws ~=1.9.0",
     "langchain-google-genai ~=4.4.2",
@@ -37,9 +33,7 @@ dependencies = [
     "langgraph-checkpoint-mongodb ~=0.5.1",
     "langgraph-checkpoint-postgres~=3.2.0",
     "redis==5.2.1",
-    "langgraph-supervisor ~=0.0.31",
     "langsmith ~=0.14.11",
-    "numexpr ~=2.14.1",
     "numpy ~=2.5.0",
     "onnxruntime ~= 1.31.0",
     "pandas ~=3.0.3",
@@ -47,21 +41,15 @@ dependencies = [
     "pyarrow >=23.0.1",
     "pydantic ~=2.14.1",
     "pydantic-settings ~=2.16.0",
-    "pypdf>=6.14.2,<6.22.0",
-    "pyowm ~=3.5.0",
     "python-dotenv ~=1.2.2",
     "setuptools>=84.0,<84.2",
     "streamlit ~=1.66.0",
     "tiktoken >=0.13.0",
     "uvicorn ~=0.54.0",
-    "langchain-mcp-adapters>=0.3.0",
-    "ddgs>=9.14.4",
+    "mcp ~=1.30.0",
     "ag-ui-langgraph~=0.0.42",
     "certifi>=2026.10.19",
 ]
-
-[project.optional-dependencies]
-rag = ["langchain-chroma ~=1.1.0"]
 
 # Supply-chain cooldown: resolution only considers releases >=14 days old. Needs the
 # repo's pinned uv version (older uv ignores this and strips it from uv.lock on re-lock).
@@ -70,7 +58,6 @@ exclude-newer = "14 days"
 
 [tool.uv.exclude-newer-package]
 certifi = "0 days"  # emSign CA removal (eMudhra incident); remove once >14 days old
-pypdf = "0 days"  # security fixes; remove once 6.21.4 is >14 days old
 pyasn1 = "0 days"  # security fixes; remove once 0.6.5 is >14 days old
 virtualenv = "0 days"  # security fix; remove once the locked version is >14 days old
 streamlit = "0 days"  # 1.66.1 lifts the pillow<13 cap; remove once >14 days old

@@ -227,26 +227,24 @@ async def _run_trace_and_delay_check(tmp_path: Path) -> None:
     all_traced = [
         line for line in (java_logs + mcp_logs + agent_logs) if f"[traceId={trace_id}]" in line
     ]
-    all_traced.sort(key=lambda s: _LOG_TS_PATTERN.match(s).group(1) if _LOG_TS_PATTERN.match(s) else "")
 
-    assert any("[java]" in line for line in all_traced), all_traced
-    assert any("[mcp-server]" in line for line in all_traced), all_traced
-    assert any("[agent]" in line for line in all_traced), all_traced
+    def event_time(source: str, marker: str) -> str:
+        for line in all_traced:
+            if source in line and marker in line and (marker.startswith("MCP timeout") or req_id in line):
+                match = _LOG_TS_PATTERN.match(line)
+                assert match, f"Missing timestamp: {line}"
+                return match.group(1)
+        raise AssertionError(f"Missing {source} event: {marker}\n" + "\n".join(all_traced))
 
-    def _find_idx(substr: str) -> int:
-        for i, line in enumerate(all_traced):
-            if substr in line:
-                return i
-        raise AssertionError(f"Missing log containing {substr!r}. Logs:\n" + "\n".join(all_traced))
+    commit = event_time("[java]", "Transaction COMMITTED create_ticket")
+    timeout = event_time("[mcp-server]", "MCP timeout waiting for Java POST /api/tickets")
+    recover = event_time("[agent]", "recover_submit: querying ticket by original requestId=")
+    lookup = event_time("[mcp-server]", "MCP -> Java GET /api/tickets/by-request/")
+    hit = event_time("[java]", "Lookup ticket hit")
 
-    idx_commit = _find_idx("Transaction COMMITTED create_ticket")
-    idx_mcp_timeout = _find_idx("MCP timeout waiting for Java POST /api/tickets")
-    idx_agent_recover = _find_idx("recover_submit: querying ticket by original requestId=")
-    idx_mcp_lookup = _find_idx("MCP -> Java GET /api/tickets/by-request/")
-    idx_java_hit = _find_idx("Lookup ticket hit")
-
-    assert idx_commit < idx_mcp_timeout < idx_agent_recover < idx_mcp_lookup < idx_java_hit, (
-        "Unexpected log order:\n" + "\n".join(all_traced)
+    # 跨进程日志只精确到毫秒，同一毫秒内无法区分先后。
+    assert commit < timeout <= recover <= lookup <= hit, (
+        "Unexpected log order:\n" + "\n".join(sorted(all_traced))
     )
 
 
